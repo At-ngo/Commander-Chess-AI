@@ -231,8 +231,8 @@ def _navy_phase1_clear(
     """Kiểm tra pha 1 Hải quân (di chuyển / đón / đánh tàu hoặc đổ bộ bờ biển-sông).
 
     - Không qua đất liền, ngầm đá (FORD) hoặc đường chéo đất liền.
-    - Không đi/bắn xuyên Hải quân khác hoặc quân địch cản bờ.
-    - ĐƯỢC PHÉP vượt qua quân đồng minh KHÔNG phải Hải quân đứng ở bờ biển / bờ sông.
+    - Chỉ bị cản bởi Hải quân (NAVY) khác (cả ta lẫn địch).
+    - ĐƯỢC PHÉP đi xuyên qua quân bộ (không phải Hải quân, cả ta lẫn địch) đứng ở bờ biển / bờ sông.
     """
     route = _route(start, end)
     board = state.board
@@ -248,8 +248,6 @@ def _navy_phase1_clear(
             continue
         if occ.piece_type == PieceType.NAVY:
             return reject(RuleCode.PATH_BLOCKED, "Hải quân không được đi xuyên Hải quân khác.")
-        if occ.owner != navy.owner:
-            return reject(RuleCode.PATH_BLOCKED, "Quân địch trên bờ cản đường tiến Hải quân.")
     if not allow_enemy_target_at_end:
         occ_end = state.get_piece_at(end)
         if occ_end is not None and occ_end.owner != navy.owner:
@@ -611,7 +609,23 @@ def _piece_threatens_square(state: GameState, attacker: Piece, target_pos: Posit
         return dist <= (4 if hero else 3)
 
     if ptype == PieceType.AIRCRAFT:
-        return dist <= (5 if hero else 4)
+        if dist > (5 if hero else 4):
+            return False
+        if not hero:
+            defender = Player.BLUE if attacker.owner == Player.RED else Player.RED
+            target_occ = occ_map.get(target_pos)
+            exclude_id = target_occ.id if (target_occ is not None and target_occ.owner == defender) else None
+            transit_danger = aa_escape_transit_positions(
+                state,
+                defender,
+                start,
+                target_pos,
+                is_capture_like=True,
+                exclude_piece_id=exclude_id,
+            )
+            if any(pos in transit_danger for pos in path_points(start, target_pos)):
+                return False
+        return True
 
     if ptype == PieceType.NAVY:
         if not can_navy_occupy_square(start):
@@ -620,7 +634,11 @@ def _piece_threatens_square(state: GameState, attacker: Piece, target_pos: Posit
         if target_occ is not None and target_occ.piece_type == PieceType.NAVY:
             if dist > (5 if hero else 4):
                 return False
-            return _navy_phase1_clear(state, attacker, start, target_pos, allow_enemy_target_at_end=True).valid
+            # Không được bắn xuyên qua tàu chiến khác (ta hoặc địch); nhưng được bắn qua mũi đất/đất liền tại chỗ (BOMBARD)
+            return not any(
+                (occ := state.get_piece_at(mid)) is not None and occ.piece_type == PieceType.NAVY
+                for mid in path_points(start, target_pos)
+            )
         # Pháo hạm bắn đất liền / không quân / ô trống (tầm 3, Anh hùng 4), xuyên đất liền/tàu
         return dist <= (4 if hero else 3)
 
@@ -829,18 +847,36 @@ def validate_structural_action(state: GameState, action: AtomicAction) -> RuleRe
                 if action.action_type != ActionType.BOMBARD:
                     return reject(RuleCode.INVALID_ACTION, "Hải quân bắn vào đất liền sâu hoặc qua vật cản phải dùng BOMBARD.")
         else:
-            # MOVE, PICKUP, hoặc đánh Hải quân địch: phải thông pha 1
-            if capture and target.piece_type == PieceType.NAVY and action.action_type != ActionType.CAPTURE:
-                return reject(RuleCode.INVALID_ACTION, "Hải chiến đánh tàu địch phải thế chỗ (CAPTURE).")
-            phase1_ok = _navy_phase1_clear(
-                state,
-                piece,
-                start,
-                action.end,
-                allow_enemy_target_at_end=(capture and target.piece_type == PieceType.NAVY),
-            )
-            if not phase1_ok.valid:
-                return phase1_ok
+            # MOVE, PICKUP, hoặc đánh Hải quân địch:
+            if capture and target.piece_type == PieceType.NAVY:
+                # Không được bắn xuyên qua tàu chiến khác nằm giữa đường ngắm
+                for mid in path_points(start, action.end):
+                    occ_mid = state.get_piece_at(mid)
+                    if occ_mid is not None and occ_mid.piece_type == PieceType.NAVY:
+                        return reject(RuleCode.PATH_BLOCKED, "Hải quân không được bắn xuyên Hải quân khác.")
+                phase1_ok = _navy_phase1_clear(
+                    state,
+                    piece,
+                    start,
+                    action.end,
+                    allow_enemy_target_at_end=True,
+                )
+                if phase1_ok.valid:
+                    if action.action_type != ActionType.CAPTURE:
+                        return reject(RuleCode.INVALID_ACTION, "Hải chiến khi đường biển thông suốt phải thế chỗ (CAPTURE).")
+                else:
+                    if action.action_type != ActionType.BOMBARD:
+                        return reject(RuleCode.INVALID_ACTION, "Hải quân bị vướng đất liền/ngầm đá phải bắn tại chỗ (BOMBARD).")
+            else:
+                phase1_ok = _navy_phase1_clear(
+                    state,
+                    piece,
+                    start,
+                    action.end,
+                    allow_enemy_target_at_end=False,
+                )
+                if not phase1_ok.valid:
+                    return phase1_ok
     else:
         through = (
             piece.piece_type == PieceType.AIRCRAFT
@@ -869,7 +905,7 @@ def validate_structural_action(state: GameState, action: AtomicAction) -> RuleRe
         capture
         and (
             (piece.piece_type != PieceType.NAVY and destination_terrain == Terrain.SEA)
-            or (piece.piece_type == PieceType.NAVY and navy_vs_land)
+            or piece.piece_type == PieceType.NAVY
         )
     )
     if not skip_terrain_for_stand_fire:
@@ -1064,11 +1100,34 @@ def anti_air_offsets(piece_type: PieceType, heroic: bool = False) -> frozenset[t
     return frozenset(out)
 
 
-def defended_positions(state: GameState, defender: Player) -> frozenset[Position]:
+def _unit_aa_danger_positions(state: GameState, piece: Piece) -> set[Position]:
+    """Tập giao điểm nguy hiểm (tọa độ đứng + vùng phủ) của một đơn vị phòng không."""
+    if piece.position is None or piece.piece_type not in (
+        PieceType.ANTI_AIRCRAFT,
+        PieceType.MISSILE,
+        PieceType.NAVY,
+    ):
+        return set()
+    danger = {piece.position}
+    for dy, dx in anti_air_offsets(piece.piece_type, piece.is_heroic):
+        pos = (piece.position[0] + dy, piece.position[1] + dx)
+        if state.board.is_valid_position(pos):
+            danger.add(pos)
+    return danger
+
+
+def defended_positions(
+    state: GameState,
+    defender: Player,
+    *,
+    exclude_piece_id: str | None = None,
+) -> frozenset[Position]:
     """Tập các giao điểm bị phòng không phe defender kiểm soát."""
     positions = set()
     for piece in state.pieces.values():
         if piece.owner != defender or piece.carried_by is not None:
+            continue
+        if exclude_piece_id is not None and piece.id == exclude_piece_id:
             continue
         if piece.position is None:
             continue
@@ -1079,14 +1138,75 @@ def defended_positions(state: GameState, defender: Player) -> frozenset[Position
     return frozenset(positions)
 
 
-def aa_danger_positions(state: GameState, defender: Player) -> frozenset[Position]:
+def aa_danger_positions(
+    state: GameState,
+    defender: Player,
+    *,
+    exclude_piece_id: str | None = None,
+) -> frozenset[Position]:
     """Toàn bộ giao điểm vùng phòng không lẫn tọa độ đứng của đơn vị phòng không phe defender."""
-    danger = set(defended_positions(state, defender))
+    danger = set(defended_positions(state, defender, exclude_piece_id=exclude_piece_id))
     for piece in state.pieces.values():
         if piece.owner != defender or piece.carried_by is not None or piece.position is None:
             continue
+        if exclude_piece_id is not None and piece.id == exclude_piece_id:
+            continue
         if piece.piece_type in (PieceType.ANTI_AIRCRAFT, PieceType.MISSILE, PieceType.NAVY):
             danger.add(piece.position)
+    return frozenset(danger)
+
+
+def aa_transit_danger_positions(
+    state: GameState,
+    defender: Player,
+    target_pos: Position,
+    *,
+    exclude_piece_id: str | None = None,
+) -> frozenset[Position]:
+    """Vùng phòng không chặn đường bay trước khi tới mục tiêu (loại trừ đơn vị phòng không đang phủ chính ô đích target_pos)."""
+    danger: set[Position] = set()
+    for piece in state.pieces.values():
+        if piece.owner != defender or piece.carried_by is not None or piece.position is None:
+            continue
+        if exclude_piece_id is not None and piece.id == exclude_piece_id:
+            continue
+        unit_danger = _unit_aa_danger_positions(state, piece)
+        if not unit_danger or target_pos in unit_danger:
+            continue
+        danger.update(unit_danger)
+    return frozenset(danger)
+
+
+def aa_escape_transit_positions(
+    state: GameState,
+    defender: Player,
+    start_pos: Position,
+    target_pos: Position,
+    *,
+    is_capture_like: bool = False,
+    exclude_piece_id: str | None = None,
+) -> frozenset[Position]:
+    """Vùng phòng không chặn giao điểm trung gian trên đường bay của Máy bay.
+
+    - Với đòn tấn công (is_capture_like): bỏ qua đơn vị phòng không bị nhắm đánh hoặc đang phủ chính ô đích (1 đổi 1 tại đích).
+    - Với đơn vị phòng không đang phủ sẵn `start_pos` (áp sát từ lượt trước): máy bay được phép bay thoát ra ngoài vùng phủ
+      của chính đơn vị đó miễn không bay xuyên trực tiếp qua ô đứng `piece.position` của nó.
+    """
+    danger: set[Position] = set()
+    for piece in state.pieces.values():
+        if piece.owner != defender or piece.carried_by is not None or piece.position is None:
+            continue
+        if exclude_piece_id is not None and piece.id == exclude_piece_id:
+            continue
+        unit_danger = _unit_aa_danger_positions(state, piece)
+        if not unit_danger:
+            continue
+        if is_capture_like and target_pos in unit_danger:
+            continue
+        if start_pos in unit_danger:
+            danger.add(piece.position)
+            continue
+        danger.update(unit_danger)
     return frozenset(danger)
 
 

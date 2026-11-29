@@ -231,7 +231,8 @@ def generate_legal_actions(
             summary.actions.extend(generated)
 
     if state.compound_turn is not None:
-        summary.actions.append(TurnCommand(TurnCommandType.END_TURN))
+        if engine.preview_turn_command_safety(state).valid or not summary.actions:
+            summary.actions.append(TurnCommand(TurnCommandType.END_TURN))
 
     return summary if include_unsupported else summary.actions
 

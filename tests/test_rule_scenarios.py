@@ -22,7 +22,7 @@ from commander_game_engine.board import Board, EdgeType, Position, Terrain
 from commander_game_engine.game_state import GameState, GameStatus, Piece, PieceType, Player
 from commander_game_engine.actions import ActionType, AtomicAction, TurnCommand, TurnCommandType
 from commander_game_engine.move_generator import generate_legal_actions, generate_piece_actions
-from commander_game_engine.engine import PIECE_POINTS, apply_action
+from commander_game_engine.engine import EngineEventType, PIECE_POINTS, apply_action
 from commander_game_engine import rules
 from agents.random_agent import RandomAgent
 
@@ -790,6 +790,211 @@ class TestConfirmedRulesDec020(unittest.TestCase):
         )
         self.assertTrue(res_hero.accepted)
         self.assertEqual(res_hero.state.scores[Player.BLUE], 20)
+
+    def test_navy_shore_movement_and_capture_replace_over_ground_units(self) -> None:
+        """DEC-023: Hải quân đi xuyên quân bộ địch/ta trên bờ, ăn thế chỗ ở bờ trong tầm 3; chỉ bị cản bởi Hải quân khác."""
+        # 1) Tàu Đỏ tại (5, 2), Bộ binh Xanh tại (7, 2), Cao xạ Xanh tại (8, 2) -> ăn thế chỗ (8, 2) và đi qua tới (9, 2)
+        st = GameState(board=self.board, current_player=Player.RED)
+        st.add_piece(Piece(id="red_cmd", piece_type=PieceType.COMMANDER, owner=Player.RED, position=(0, 6)))
+        st.add_piece(Piece(id="blue_cmd", piece_type=PieceType.COMMANDER, owner=Player.BLUE, position=(11, 7)))
+        st.add_piece(Piece(id="red_navy", piece_type=PieceType.NAVY, owner=Player.RED, position=(5, 2)))
+        st.add_piece(Piece(id="blue_inf", piece_type=PieceType.INFANTRY, owner=Player.BLUE, position=(7, 2)))
+        st.add_piece(Piece(id="blue_aa", piece_type=PieceType.ANTI_AIRCRAFT, owner=Player.BLUE, position=(8, 2)))
+
+        legal = generate_piece_actions(st, "red_navy")
+        self.assertTrue(
+            any(a.action_type == ActionType.MOVE and a.end == (9, 2) for a in legal),
+            "Tàu chiến được di chuyển vượt qua quân bộ địch trên bờ biển đến (9, 2)",
+        )
+        aa_attacks = [a for a in legal if a.end == (8, 2)]
+        self.assertEqual(len(aa_attacks), 1)
+        self.assertEqual(
+            aa_attacks[0].action_type,
+            ActionType.CAPTURE,
+            "Tàu chiến ở (5, 2) ăn Cao xạ ở (8, 2) qua quân bộ địch (7, 2) phải dùng CAPTURE thế chỗ",
+        )
+
+        # 2) Nếu vật cản ở (7, 2) là một Tàu chiến khác -> KHÔNG thể MOVE qua (9, 2), và ăn Cao xạ (8, 2) dùng BOMBARD tại chỗ
+        st_ship = GameState(board=self.board, current_player=Player.RED)
+        st_ship.add_piece(Piece(id="red_cmd", piece_type=PieceType.COMMANDER, owner=Player.RED, position=(0, 6)))
+        st_ship.add_piece(Piece(id="blue_cmd", piece_type=PieceType.COMMANDER, owner=Player.BLUE, position=(11, 7)))
+        st_ship.add_piece(Piece(id="red_navy", piece_type=PieceType.NAVY, owner=Player.RED, position=(5, 2)))
+        st_ship.add_piece(Piece(id="blue_navy", piece_type=PieceType.NAVY, owner=Player.BLUE, position=(7, 2)))
+        st_ship.add_piece(Piece(id="blue_aa", piece_type=PieceType.ANTI_AIRCRAFT, owner=Player.BLUE, position=(8, 2)))
+        st_ship.add_piece(Piece(id="blue_navy_2", piece_type=PieceType.NAVY, owner=Player.BLUE, position=(9, 2)))
+
+        legal_ship = generate_piece_actions(st_ship, "red_navy")
+        self.assertFalse(any(a.action_type == ActionType.MOVE and a.end == (9, 2) for a in legal_ship))
+        self.assertFalse(any(a.end == (9, 2) for a in legal_ship), "Không được ăn xuyên tàu chiến để đánh tàu địch phía sau")
+        aa_ship_attacks = [a for a in legal_ship if a.end == (8, 2)]
+        self.assertEqual(len(aa_ship_attacks), 1)
+        self.assertEqual(
+            aa_ship_attacks[0].action_type,
+            ActionType.BOMBARD,
+            "Khi bị tàu chiến chắn giữa ở (7, 2), bắn Cao xạ ở (8, 2) phải dùng BOMBARD tại chỗ",
+        )
+
+    def test_aircraft_shot_down_in_aa_transit_cannot_capture_target(self) -> None:
+        """DEC-024: Máy bay ăn quân đối phương mà trên đường bay qua vùng phòng không sẽ bị bắn hạ trước, không ăn được mục tiêu."""
+        # Máy bay Đỏ ở (3, 6) muốn ăn Máy bay Xanh ở (7, 2), Tàu chiến Xanh ở (6, 4) phủ AA lên (5, 4) và (6, 3) trên đường bay
+        st = GameState(board=self.board, current_player=Player.RED)
+        st.add_piece(Piece(id="red_cmd", piece_type=PieceType.COMMANDER, owner=Player.RED, position=(0, 6)))
+        st.add_piece(Piece(id="blue_cmd", piece_type=PieceType.COMMANDER, owner=Player.BLUE, position=(11, 7)))
+        st.add_piece(Piece(id="red_air", piece_type=PieceType.AIRCRAFT, owner=Player.RED, position=(3, 6)))
+        st.add_piece(Piece(id="blue_air", piece_type=PieceType.AIRCRAFT, owner=Player.BLUE, position=(7, 2)))
+        st.add_piece(Piece(id="blue_navy", piece_type=PieceType.NAVY, owner=Player.BLUE, position=(6, 4)))
+
+        act = AtomicAction(
+            action_type=ActionType.CAPTURE,
+            piece_id="red_air",
+            start=(3, 6),
+            end=(7, 2),
+            target_piece_id="blue_air",
+        )
+        res = apply_action(st, act)
+        self.assertTrue(res.accepted)
+        self.assertNotIn("red_air", res.state.pieces, "Máy bay Đỏ phải bị bắn rơi trên đường bay")
+        self.assertIn("blue_air", res.state.pieces, "Máy bay Xanh ở (7, 2) phải còn sống do máy bay Đỏ rơi giữa đường")
+        self.assertEqual(res.state.pieces["blue_air"].position, (7, 2))
+        self.assertEqual(res.state.scores[Player.RED], 0)
+        self.assertEqual(res.state.scores[Player.BLUE], 40)
+        self.assertTrue(any(e.event_type == EngineEventType.AIR_SHOT_DOWN for e in res.events))
+        self.assertFalse(any(e.event_type == EngineEventType.AIR_EXCHANGE for e in res.events))
+
+        # Kiểm tra Tư lệnh không bị tính là đang bị chiếu nếu máy bay thường bị chặn bởi vùng AA trên đường bay
+        st_cmd = GameState(board=self.board, current_player=Player.BLUE)
+        st_cmd.add_piece(Piece(id="red_cmd", piece_type=PieceType.COMMANDER, owner=Player.RED, position=(0, 6)))
+        st_cmd.add_piece(Piece(id="blue_cmd", piece_type=PieceType.COMMANDER, owner=Player.BLUE, position=(7, 2)))
+        st_cmd.add_piece(Piece(id="red_air", piece_type=PieceType.AIRCRAFT, owner=Player.RED, position=(3, 6)))
+        st_cmd.add_piece(Piece(id="blue_navy", piece_type=PieceType.NAVY, owner=Player.BLUE, position=(6, 4)))
+        self.assertFalse(rules.is_commander_in_check(st_cmd, Player.BLUE))
+
+        # Khi Máy bay Đỏ tấn công TRỰC TIẾP Tàu chiến Xanh (dù cách 2 ô thẳng (4, 2) -> (6, 2) hay ngoài biển (4, 1) -> (6, 1))
+        # mà không bị đơn vị phòng không KHÁC chặn giữa đường -> 1 đổi 1 (AIR_EXCHANGE), cả Máy bay lẫn Tàu chiến đều bị diệt!
+        st_direct = GameState(board=self.board, current_player=Player.RED)
+        st_direct.add_piece(Piece(id="red_cmd", piece_type=PieceType.COMMANDER, owner=Player.RED, position=(0, 6)))
+        st_direct.add_piece(Piece(id="blue_cmd", piece_type=PieceType.COMMANDER, owner=Player.BLUE, position=(11, 7)))
+        st_direct.add_piece(Piece(id="red_air", piece_type=PieceType.AIRCRAFT, owner=Player.RED, position=(4, 1)))
+        st_direct.add_piece(Piece(id="blue_navy", piece_type=PieceType.NAVY, owner=Player.BLUE, position=(6, 1)))
+        res_direct = apply_action(
+            st_direct,
+            AtomicAction(
+                action_type=ActionType.BOMB,
+                piece_id="red_air",
+                start=(4, 1),
+                end=(6, 1),
+                target_piece_id="blue_navy",
+            ),
+        )
+        self.assertTrue(res_direct.accepted)
+        self.assertNotIn("red_air", res_direct.state.pieces)
+        self.assertNotIn("blue_navy", res_direct.state.pieces)
+        self.assertEqual(res_direct.state.scores[Player.RED], 80)
+        self.assertEqual(res_direct.state.scores[Player.BLUE], 40)
+        self.assertTrue(any(e.event_type == EngineEventType.AIR_EXCHANGE for e in res_direct.events))
+
+        # Tên lửa Đỏ (5, 5), Máy bay Đỏ (5, 7) nằm trong vành đai lửa (5, 5), Máy bay Xanh (7, 5) bay qua (6, 6) ăn (5, 7) -> 1 đổi 1 AIR_EXCHANGE!
+        st_in_ring = GameState(board=self.board, current_player=Player.BLUE)
+        st_in_ring.add_piece(Piece(id="red_cmd", piece_type=PieceType.COMMANDER, owner=Player.RED, position=(0, 6)))
+        st_in_ring.add_piece(Piece(id="blue_cmd", piece_type=PieceType.COMMANDER, owner=Player.BLUE, position=(11, 7)))
+        st_in_ring.add_piece(Piece(id="red_msl", piece_type=PieceType.MISSILE, owner=Player.RED, position=(5, 5)))
+        st_in_ring.add_piece(Piece(id="red_air", piece_type=PieceType.AIRCRAFT, owner=Player.RED, position=(5, 7)))
+        st_in_ring.add_piece(Piece(id="blue_air", piece_type=PieceType.AIRCRAFT, owner=Player.BLUE, position=(7, 5)))
+        res_ring = apply_action(
+            st_in_ring,
+            AtomicAction(
+                action_type=ActionType.CAPTURE,
+                piece_id="blue_air",
+                start=(7, 5),
+                end=(5, 7),
+                target_piece_id="red_air",
+            ),
+        )
+        self.assertTrue(res_ring.accepted)
+        self.assertNotIn("blue_air", res_ring.state.pieces)
+        self.assertNotIn("red_air", res_ring.state.pieces)
+        self.assertIn("red_msl", res_ring.state.pieces)
+        self.assertEqual(res_ring.state.scores[Player.BLUE], 40)
+        self.assertEqual(res_ring.state.scores[Player.RED], 40)
+        self.assertTrue(any(e.event_type == EngineEventType.AIR_EXCHANGE for e in res_ring.events))
+
+    def test_navy_bombards_enemy_navy_across_land_without_replacing(self) -> None:
+        """DEC-025: Hải quân bị ngăn cách bởi đất liền/ngầm đá được bắn tại chỗ (BOMBARD) diệt Hải quân địch; thông thoáng thì thế chỗ (CAPTURE)."""
+        # 1) Bị ngăn cách bởi mũi đất/đất liền: (4, 2) -> (6, 4) qua góc đất liền (5, 3)
+        st = GameState(board=self.board, current_player=Player.RED)
+        st.add_piece(Piece(id="red_cmd", piece_type=PieceType.COMMANDER, owner=Player.RED, position=(0, 6)))
+        st.add_piece(Piece(id="blue_cmd", piece_type=PieceType.COMMANDER, owner=Player.BLUE, position=(11, 7)))
+        st.add_piece(Piece(id="red_navy", piece_type=PieceType.NAVY, owner=Player.RED, position=(4, 2)))
+        st.add_piece(Piece(id="blue_navy_land", piece_type=PieceType.NAVY, owner=Player.BLUE, position=(6, 4)))
+        st.add_piece(Piece(id="blue_navy_open", piece_type=PieceType.NAVY, owner=Player.BLUE, position=(6, 2)))
+
+        legal = generate_piece_actions(st, "red_navy")
+        land_sep_acts = [a for a in legal if a.end == (6, 4)]
+        self.assertEqual(len(land_sep_acts), 1)
+        self.assertEqual(land_sep_acts[0].action_type, ActionType.BOMBARD)
+
+        res_bomb = apply_action(st, land_sep_acts[0])
+        self.assertTrue(res_bomb.accepted)
+        self.assertEqual(res_bomb.state.pieces["red_navy"].position, (4, 2), "Bắn tại chỗ phải giữ nguyên vị trí tàu Đỏ")
+        self.assertNotIn("blue_navy_land", res_bomb.state.pieces)
+
+        open_acts = [a for a in legal if a.end == (6, 2)]
+        self.assertEqual(len(open_acts), 1)
+        self.assertEqual(open_acts[0].action_type, ActionType.CAPTURE, "Đường biển thông thoáng phải thế chỗ")
+
+    def test_missile_approaches_aircraft_escape_vs_stay_deferred_aa(self) -> None:
+        """DEC-026 / AA_DEFERRED_THREAT: Khi Tên lửa tiến lại gần Máy bay:
+        1) Máy bay không chết ngay ở lượt Tên lửa áp sát.
+        2) Tới lượt Máy bay: bay rời khỏi vành đai lửa ra ô an toàn (kể cả thoát thẳng qua ô rìa của chính Tên lửa đó) -> sống sót.
+        3) Nếu không rời khỏi mà đi quân khác (ở lại trong vành đai lửa) -> kết thúc lượt (sang lượt sau) vành đai lửa kích hoạt bắn hạ Máy bay.
+        """
+        st = GameState(board=self.board, current_player=Player.BLUE)
+        st.add_piece(Piece(id="red_cmd", piece_type=PieceType.COMMANDER, owner=Player.RED, position=(0, 6)))
+        st.add_piece(Piece(id="red_inf", piece_type=PieceType.INFANTRY, owner=Player.RED, position=(2, 3)))
+        st.add_piece(Piece(id="red_inf2", piece_type=PieceType.INFANTRY, owner=Player.RED, position=(2, 9)))
+        st.add_piece(Piece(id="red_air", piece_type=PieceType.AIRCRAFT, owner=Player.RED, position=(5, 6)))
+        st.add_piece(Piece(id="blue_cmd", piece_type=PieceType.COMMANDER, owner=Player.BLUE, position=(11, 7)))
+        st.add_piece(Piece(id="blue_inf", piece_type=PieceType.INFANTRY, owner=Player.BLUE, position=(10, 3)))
+        st.add_piece(Piece(id="blue_inf2", piece_type=PieceType.INFANTRY, owner=Player.BLUE, position=(10, 9)))
+        st.add_piece(Piece(id="blue_msl", piece_type=PieceType.MISSILE, owner=Player.BLUE, position=(7, 5)))
+
+        # 1) Tên lửa Xanh (7, 5) tiến chéo 1 bước tới (6, 6) hoặc thẳng tới (5, 5) áp sát Máy bay Đỏ (5, 6)
+        res_approach = apply_action(
+            st,
+            AtomicAction(action_type=ActionType.MOVE, piece_id="blue_msl", start=(7, 5), end=(5, 5)),
+        )
+        self.assertTrue(res_approach.accepted)
+        st_red_turn = res_approach.state
+        self.assertIn("red_air", st_red_turn.pieces, "Máy bay Đỏ không bị bắn hạ ngay khi Tên lửa vừa áp sát")
+
+        # 2a) Lượt Đỏ: Máy bay Đỏ bay rời khỏi vành đai lửa ra (5, 8) (qua ô rìa (5, 7) của chính Tên lửa (5, 5)) -> an toàn!
+        res_escape = apply_action(
+            st_red_turn,
+            AtomicAction(action_type=ActionType.MOVE, piece_id="red_air", start=(5, 6), end=(5, 8)),
+        )
+        self.assertTrue(res_escape.accepted)
+        self.assertIn("red_air", res_escape.state.pieces)
+        self.assertEqual(res_escape.state.pieces["red_air"].position, (5, 8))
+        self.assertEqual(res_escape.state.scores[Player.BLUE], 0)
+        self.assertFalse(any(e.event_type == EngineEventType.AIR_SHOT_DOWN for e in res_escape.events))
+
+        # 2b) Nhưng nếu bay đè qua chính ô đứng (5, 5) của Tên lửa để sang (5, 3) -> bị bắn hạ!
+        res_over_msl = apply_action(
+            st_red_turn,
+            AtomicAction(action_type=ActionType.MOVE, piece_id="red_air", start=(5, 6), end=(5, 3)),
+        )
+        self.assertTrue(res_over_msl.accepted)
+        self.assertNotIn("red_air", res_over_msl.state.pieces)
+
+        # 3) Nếu Đỏ bỏ qua, đi Bộ binh (2, 3) -> (3, 3) để Máy bay ở lại (5, 6) -> kết thúc lượt Đỏ bị bắn hạ!
+        res_stay = apply_action(
+            st_red_turn,
+            AtomicAction(action_type=ActionType.MOVE, piece_id="red_inf", start=(2, 3), end=(3, 3)),
+        )
+        self.assertTrue(res_stay.accepted)
+        self.assertNotIn("red_air", res_stay.state.pieces, "Ở lại trong vành đai lửa sang lượt sau phải bị bắn hạ")
+        self.assertEqual(res_stay.state.scores[Player.BLUE], 40)
+        self.assertTrue(any(e.event_type == EngineEventType.AIR_SHOT_DOWN for e in res_stay.events))
 
 
 if __name__ == "__main__":

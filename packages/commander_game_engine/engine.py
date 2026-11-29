@@ -237,6 +237,135 @@ def _leave_cargo_behind(state: GameState, carrier: Any, origin: tuple[int, int])
             root_survivor.cargo.append(other_p.id)
 
 
+def _compute_next_compound_turn(
+    state_before: GameState,
+    action: AtomicAction,
+    state_after: GameState,
+) -> CompoundTurnState | None:
+    """Tính trạng thái lượt ghép tổ hợp kế tiếp sau `action`; trả về None nếu lượt đã kết thúc."""
+    player = state_before.current_player
+    actor_before = state_before.pieces[action.piece_id]
+    start_origin = rules._origin(state_before, actor_before)
+    assert start_origin is not None
+
+    if action.action_type in (ActionType.BOARD, ActionType.PICKUP):
+        return None
+    if state_before.compound_turn is not None:
+        ct = deepcopy(state_before.compound_turn)
+        ct.actions_used += 1
+        ct.acted_piece_ids.add(action.piece_id)
+        root_at_origin = state_after.get_piece_at(ct.origin)
+        if root_at_origin is not None and root_at_origin.owner == player:
+            stack_ids = {root_at_origin.id, *rules.all_carried_ids(state_after, root_at_origin.id)}
+            unacted = [pid for pid in stack_ids if pid not in ct.acted_piece_ids]
+            if ct.actions_used < 3 and len(unacted) > 0:
+                ct.root_transport_id = root_at_origin.id
+                return ct
+        return None
+
+    old_root = rules._root_piece(state_before, actor_before)
+    # Case 1: Quân được chở triển khai rời khỏi phương tiện gốc (không phải Sở chỉ huy)
+    if (
+        actor_before.carried_by is not None
+        and old_root is not None
+        and old_root.piece_type != PieceType.HEADQUARTERS
+        and old_root.id in state_after.pieces
+        and state_after.pieces[old_root.id].position == start_origin
+    ):
+        return CompoundTurnState(
+            root_transport_id=old_root.id,
+            origin=start_origin,
+            actions_used=1,
+            acted_piece_ids={actor_before.id},
+        )
+    # Case 2: Phương tiện gốc di chuyển nhưng để lại quân cõng tại vị trí xuất phát (carry_cargo=False)
+    if (
+        actor_before.carried_by is None
+        and actor_before.piece_type != PieceType.HEADQUARTERS
+        and actor_before.cargo
+        and action.action_type in (ActionType.MOVE, ActionType.CAPTURE)
+        and not action.carry_cargo
+    ):
+        new_root = state_after.get_piece_at(start_origin)
+        if new_root is not None and new_root.owner == player:
+            return CompoundTurnState(
+                root_transport_id=new_root.id,
+                origin=start_origin,
+                actions_used=1,
+                acted_piece_ids={actor_before.id},
+            )
+    # Case 3: Phương tiện gốc đứng tại chỗ bắn pháo/thả bom (BOMB / BOMBARD) và vẫn còn sống với cargo
+    if (
+        actor_before.carried_by is None
+        and actor_before.piece_type != PieceType.HEADQUARTERS
+        and actor_before.cargo
+        and action.action_type in (ActionType.BOMB, ActionType.BOMBARD)
+        and actor_before.id in state_after.pieces
+        and state_after.pieces[actor_before.id].cargo
+    ):
+        return CompoundTurnState(
+            root_transport_id=actor_before.id,
+            origin=start_origin,
+            actions_used=1,
+            acted_piece_ids={actor_before.id},
+        )
+    return None
+
+
+def _burn_deferred_aircraft_in_aa(
+    next_state: GameState,
+    player: Player,
+    events: list[EngineEvent],
+) -> None:
+    """AA_DEFERRED_THREAT: Khi kết thúc lượt của `player`, kích hoạt vành đai lửa với Máy bay thường còn đứng lại trong vùng cấm."""
+    enemy = _opponent(player)
+    danger = rules.aa_danger_positions(next_state, enemy)
+    if not danger:
+        return
+    stranded_ids = [
+        pid
+        for pid, p in list(next_state.pieces.items())
+        if p.owner == player
+        and p.piece_type == PieceType.AIRCRAFT
+        and not p.is_heroic
+        and p.carried_by is None
+        and p.position is not None
+        and p.position in danger
+    ]
+    if not stranded_ids:
+        return
+
+    total_pts = 0
+    for ac_id in stranded_ids:
+        if ac_id not in next_state.pieces:
+            continue
+        victims = _casualties(next_state, ac_id)
+        for pid in victims:
+            v = next_state.pieces[pid]
+            total_pts += PIECE_POINTS[v.piece_type] + (10 if v.is_heroic else 0)
+            if v.piece_type == PieceType.COMMANDER:
+                total_pts += 50
+            kind = EngineEventType.AIR_SHOT_DOWN if pid == ac_id else EngineEventType.CARGO_LOST
+            detail = (
+                "Máy bay ở lại trong vành đai lửa phòng không đối phương khi sang lượt mới và bị bắn hạ."
+                if pid == ac_id
+                else "Quân chở trên máy bay bị tiêu diệt theo."
+            )
+            events.append(EngineEvent(kind, pid, detail))
+        for pid in victims:
+            del next_state.pieces[pid]
+
+    if total_pts > 0:
+        _award_points(next_state, enemy, total_pts)
+        events.append(
+            EngineEvent(
+                EngineEventType.POINTS_AWARDED,
+                detail="Đối phương cộng điểm phòng không trì hoãn.",
+                points=total_pts,
+            )
+        )
+
+
 def _execute_atomic_transition(
     state: GameState,
     action: AtomicAction,
@@ -265,18 +394,29 @@ def _execute_atomic_transition(
         else None
     )
 
-    is_in_aa = False
+    transit_in_aa = False
+    end_in_aa = False
     if actor.piece_type == PieceType.AIRCRAFT and not actor.is_heroic:
         danger = rules.aa_danger_positions(state, enemy)
-        flight_path = (start_origin, *rules.path_points(start_origin, action.end), action.end)
-        is_in_aa = any(pos in danger for pos in flight_path)
+        transit_danger = rules.aa_escape_transit_positions(
+            state,
+            enemy,
+            start_origin,
+            action.end,
+            is_capture_like=(is_capture_like and target is not None),
+            exclude_piece_id=(target.id if (is_capture_like and target is not None) else None),
+        )
+        transit_points = rules.path_points(start_origin, action.end)
+        transit_in_aa = any(pos in transit_danger for pos in transit_points)
+        end_in_aa = action.end in danger
+    is_in_aa = transit_in_aa or end_in_aa
 
     next_state = deepcopy(state)
     events: list[EngineEvent] = []
     commander_killed = False
 
-    # 1. Xử lý tiêu diệt mục tiêu
-    if is_capture_like and target is not None:
+    # 1. Xử lý tiêu diệt mục tiêu (nếu Máy bay bị bắn hạ trên đường bay thì KHÔNG ăn được mục tiêu ở đích)
+    if is_capture_like and target is not None and not transit_in_aa:
         if target.piece_type == PieceType.HEADQUARTERS:
             hq_pos = target.position
             next_hq = next_state.pieces[target.id]
@@ -333,8 +473,14 @@ def _execute_atomic_transition(
         for pid in aa_victims:
             v = next_state.pieces[pid]
             aa_total += PIECE_POINTS[v.piece_type] + (10 if v.is_heroic else 0)
-            kind = EngineEventType.AIR_EXCHANGE if (pid == next_actor.id and is_capture_like) else (
-                EngineEventType.AIR_SHOT_DOWN if pid == next_actor.id else EngineEventType.CARGO_LOST
+            kind = (
+                EngineEventType.AIR_EXCHANGE
+                if (pid == next_actor.id and is_capture_like and not transit_in_aa)
+                else (
+                    EngineEventType.AIR_SHOT_DOWN
+                    if pid == next_actor.id
+                    else EngineEventType.CARGO_LOST
+                )
             )
             events.append(EngineEvent(kind, pid, "Máy bay rơi trong vùng phòng không."))
         for pid in aa_victims:
@@ -364,10 +510,15 @@ def _execute_atomic_transition(
             # BOMB / BOMBARD đứng tại chỗ
             next_actor.position = start_origin
 
-    # 5. Tự phong Anh hùng (quân cuối cùng & Sở chỉ huy duy nhất có kiểm tra trễ)
+    # 5. Nếu hành động kết thúc lượt của phe đi, kích hoạt vành đai lửa trì hoãn trước khi kiểm tra phong Anh hùng & an toàn Tư lệnh
+    next_ct = None if commander_killed else _compute_next_compound_turn(state, action, next_state)
+    if next_ct is None and not commander_killed:
+        _burn_deferred_aircraft_in_aa(next_state, player, events)
+
+    # 6. Tự phong Anh hùng (quân cuối cùng & Sở chỉ huy duy nhất có kiểm tra trễ)
     _promote_last_survivor(next_state, events)
 
-    # 6. Kiểm tra an toàn Tư lệnh phe đi nước (TUYỆT ĐỐI không tự sát / lộ mặt / để bị chiếu)
+    # 7. Kiểm tra an toàn Tư lệnh phe đi nước (TUYỆT ĐỐI không tự sát / lộ mặt / để bị chiếu)
     if had_own_cmd:
         own_cmd_alive = any(
             p.owner == player and p.piece_type == PieceType.COMMANDER
@@ -393,6 +544,30 @@ def _execute_atomic_transition(
         _promote_checkers(next_state, player, events)
 
     return next_state, events, commander_killed, is_in_aa, None
+
+
+def preview_turn_command_safety(state: GameState) -> rules.RuleResult:
+    """Kiểm tra an toàn Tư lệnh khi kết thúc sớm lượt tổ hợp (END_TURN), có xét vành đai lửa trì hoãn."""
+    next_state = deepcopy(state)
+    player = next_state.current_player
+    had_own_cmd = any(
+        p.owner == player and p.piece_type == PieceType.COMMANDER
+        for p in next_state.pieces.values()
+    )
+    events: list[EngineEvent] = []
+    _burn_deferred_aircraft_in_aa(next_state, player, events)
+    if had_own_cmd:
+        own_cmd_alive = any(
+            p.owner == player and p.piece_type == PieceType.COMMANDER
+            for p in next_state.pieces.values()
+        )
+        if not own_cmd_alive:
+            return rules.reject(rules.RuleCode.COMMANDER_IN_CHECK, "Kết thúc lượt khiến Tư lệnh trong máy bay bị phòng không bắn hạ.")
+        if rules.state_commanders_face(next_state):
+            return rules.reject(rules.RuleCode.COMMANDERS_FACING, "Kết thúc lượt khiến hai Tư lệnh đối mặt trực tiếp.")
+        if rules.is_commander_in_check(next_state, player):
+            return rules.reject(rules.RuleCode.COMMANDER_IN_CHECK, "Kết thúc lượt để lộ Tư lệnh cho đối phương tấn công.")
+    return rules.accept()
 
 
 def preview_action_safety(state: GameState, action: AtomicAction) -> rules.RuleResult:
@@ -473,9 +648,16 @@ def apply_turn_command(
     if state.compound_turn is None:
         return _fail(state, rules.RuleCode.INVALID_COMPOUND, "Không có lượt ghép tổ hợp nào đang diễn ra.")
 
+    safety = preview_turn_command_safety(state)
+    if not safety.valid:
+        return EngineResult(False, deepcopy(state), safety)
+
     next_state = deepcopy(state)
     player = next_state.current_player
     events: list[EngineEvent] = []
+    _burn_deferred_aircraft_in_aa(next_state, player, events)
+    _promote_last_survivor(next_state, events)
+    _promote_checkers(next_state, player, events)
     return _finalize_turn_and_check_end(next_state, player, events, rules.accept(), check_terminal=check_terminal)
 
 
@@ -503,9 +685,6 @@ def apply_action(
         return EngineResult(False, deepcopy(state), safety_rej)
 
     player = state.current_player
-    actor_before = state.pieces[action.piece_id]
-    start_origin = rules._origin(state, actor_before)
-    assert start_origin is not None
 
     # Tình huống ngoại lệ trên thế cờ thử nghiệm: Tư lệnh đối phương bị bắt trực tiếp
     if commander_killed:
@@ -520,67 +699,7 @@ def apply_action(
         )
 
     # Cập nhật trạng thái lượt ghép tổ hợp (Compound Turn)
-    next_ct: CompoundTurnState | None = None
-    if action.action_type in (ActionType.BOARD, ActionType.PICKUP):
-        next_ct = None
-    elif state.compound_turn is not None:
-        ct = deepcopy(state.compound_turn)
-        ct.actions_used += 1
-        ct.acted_piece_ids.add(action.piece_id)
-        root_at_origin = next_state.get_piece_at(ct.origin)
-        if root_at_origin is not None and root_at_origin.owner == player:
-            stack_ids = {root_at_origin.id, *rules.all_carried_ids(next_state, root_at_origin.id)}
-            unacted = [pid for pid in stack_ids if pid not in ct.acted_piece_ids]
-            if ct.actions_used < 3 and len(unacted) > 0:
-                ct.root_transport_id = root_at_origin.id
-                next_ct = ct
-    else:
-        old_root = rules._root_piece(state, actor_before)
-        # Case 1: Quân được chở triển khai rời khỏi phương tiện gốc (không phải Sở chỉ huy)
-        if (
-            actor_before.carried_by is not None
-            and old_root is not None
-            and old_root.piece_type != PieceType.HEADQUARTERS
-            and old_root.id in next_state.pieces
-            and next_state.pieces[old_root.id].position == start_origin
-        ):
-            next_ct = CompoundTurnState(
-                root_transport_id=old_root.id,
-                origin=start_origin,
-                actions_used=1,
-                acted_piece_ids={actor_before.id},
-            )
-        # Case 2: Phương tiện gốc di chuyển nhưng để lại quân cõng tại vị trí xuất phát (carry_cargo=False)
-        elif (
-            actor_before.carried_by is None
-            and actor_before.piece_type != PieceType.HEADQUARTERS
-            and actor_before.cargo
-            and action.action_type in (ActionType.MOVE, ActionType.CAPTURE)
-            and not action.carry_cargo
-        ):
-            new_root = next_state.get_piece_at(start_origin)
-            if new_root is not None and new_root.owner == player:
-                next_ct = CompoundTurnState(
-                    root_transport_id=new_root.id,
-                    origin=start_origin,
-                    actions_used=1,
-                    acted_piece_ids={actor_before.id},
-                )
-        # Case 3: Phương tiện gốc đứng tại chỗ bắn pháo/thả bom (BOMB / BOMBARD) và vẫn còn sống với cargo
-        elif (
-            actor_before.carried_by is None
-            and actor_before.piece_type != PieceType.HEADQUARTERS
-            and actor_before.cargo
-            and action.action_type in (ActionType.BOMB, ActionType.BOMBARD)
-            and actor_before.id in next_state.pieces
-            and next_state.pieces[actor_before.id].cargo
-        ):
-            next_ct = CompoundTurnState(
-                root_transport_id=actor_before.id,
-                origin=start_origin,
-                actions_used=1,
-                acted_piece_ids={actor_before.id},
-            )
+    next_ct = _compute_next_compound_turn(state, action, next_state)
 
     if next_ct is not None:
         next_state.compound_turn = next_ct

@@ -331,3 +331,50 @@ Tài liệu này lưu lại toàn bộ các quyết định kỹ thuật, quy ư
   - Sửa lỗi gõ dư một chữ số `0` ở điểm Sở chỉ huy (`HEADQUARTERS`): điều chỉnh giá trị từ `100` xuống **`10` điểm** (cộng thêm `+10` nếu là Sở chỉ huy Anh hùng = `20` điểm), giữ nguyên Tư lệnh (`COMMANDER`) = `100` điểm (+`50` thưởng kết thúc ván).
   - Đồng bộ giá trị `HEADQUARTERS = 10` trên toàn bộ hệ thống: `packages/commander_game_engine/engine.py` (`PIECE_POINTS`), `apps/api/src/services/engine_adapter.py` (`PIECE_SCORES`), `apps/web/src/services/mockGameService.ts` (`PIECE_SCORES`), khớp với bảng vật chất CCHEF tại `packages/agents/evaluation/material_table.py` (`HEADQUARTERS = 10.0`).
 - **Tài liệu tham chiếu:** [GAME_RULES.md](file:///d:/Commander-Chess-AI/docs/GAME_RULES.md#L56), [engine.py](file:///d:/Commander-Chess-AI/packages/commander_game_engine/engine.py#L28), [engine_adapter.py](file:///d:/Commander-Chess-AI/apps/api/src/services/engine_adapter.py#L52), [mockGameService.ts](file:///d:/Commander-Chess-AI/apps/web/src/services/mockGameService.ts#L21), [material_table.py](file:///d:/Commander-Chess-AI/packages/agents/evaluation/material_table.py#L11)
+
+---
+
+### DEC-023: Hải quân chỉ bị cản di chuyển/hải chiến bởi Tàu chiến khác; không bị quân bộ trên bờ cản (`RULE-NAVY-SHORE-001`)
+- **Ngày quyết định:** 28/11/2026
+- **Trạng thái:** CONFIRMED
+- **Quyết định (do Project Owner xác nhận):**
+  1. **Tách rạch ròi quy tắc di chuyển và ăn quân của Hải quân (`NAVY`):**
+     - Khi di chuyển trên biển (`x<=1`), bờ biển (`x=2`) và bờ sông (`y=5,6` trừ ngầm đá) trong tầm **4 đoạn** (Anh hùng: **5 đoạn**), Hải quân **chỉ bị cản bởi Tàu chiến (`NAVY`) khác (cả ta lẫn địch)**; quân bộ (cả ta lẫn địch) đứng trên bờ không cản đường di chuyển của Tàu chiến.
+     - Khi ăn **quân bộ** trên bờ biển/bờ sông trong tầm **3 đoạn** (Anh hùng: **4 đoạn**): nếu không có Tàu chiến khác chắn giữa (và không phải SCH che Tư lệnh) thì Hải quân ăn **thế chỗ (`CAPTURE_REPLACE` / `CAPTURE`)**, không bị quân bộ đứng giữa cản.
+     - Nếu có **Tàu chiến khác (ta hoặc địch)** đứng giữa trên đường bờ/nước: Hải quân không được đi xuyên hay ăn xuyên qua Tàu chiến đó để đánh Tàu chiến địch khác, nhưng vẫn có thể dùng **Pháo hạm bắn tại chỗ (`CAPTURE_STAND` / `BOMBARD`)** tiêu diệt quân bộ phía sau trong tầm 3 đoạn (Anh hùng: 4 đoạn).
+- **Tài liệu tham chiếu:** [GAME_RULES.md](file:///d:/Commander-Chess-AI/docs/GAME_RULES.md#L84-L85), [rules.py](file:///d:/Commander-Chess-AI/packages/commander_game_engine/rules.py#L223-L256), [engine_adapter.py](file:///d:/Commander-Chess-AI/apps/api/src/services/engine_adapter.py#L1646-L1660), [mockGameService.ts](file:///d:/Commander-Chess-AI/apps/web/src/services/mockGameService.ts#L1519-L1533)
+
+---
+
+### DEC-024: Máy bay bị bắn hạ trên đường bay phòng không không thể ăn quân ở ô đích (`RULE-AA-TRANSIT-001`)
+- **Ngày quyết định:** 28/11/2026
+- **Trạng thái:** CONFIRMED
+- **Quyết định (do Project Owner xác nhận):**
+  - Khi Máy bay thường (`!is_heroic`) bay đi tấn công mục tiêu ở ô đích mà **các giao điểm trung gian trên đường bay (`path_points`)** đi qua vành đai lửa của **một đơn vị phòng không đối phương không phủ ô đích (và không phải chính mục tiêu `target`)**: máy bay bị bắn rơi **trước khi tới ô đích** (`AIR_SHOT_DOWN`, `@"`), đối phương được cộng điểm máy bay (và quân cõng nếu có), còn **mục tiêu đối phương ở ô đích không bị tiêu diệt**.
+  - Cơ chế **1 đổi 1 (`AIR_EXCHANGE`, `><`)** xảy ra khi mục tiêu bị tấn công **nằm trong** vành đai lửa (bao gồm chính `NAVY`/`ANTI_AIR`/`MISSILE` hoặc quân đứng trong vùng phủ của đơn vị phòng không đó, kể cả khi đường bay cũng đi qua vùng của chính đơn vị phòng không ấy như Tên lửa `(5,5)` bảo vệ `(5,7)` khi Máy bay bay từ `(7,5)` qua `(6,6)` tới `(5,7)`) và không bị đơn vị phòng không khác (không phủ ô đích) bắn hạ trên đường bay.
+  - Hệ quả tất yếu: Máy bay thường không tạo thế chiếu (`_piece_threatens_square == False`) lên Tư lệnh đối phương nếu đường bay trung gian bị vành đai lửa phòng không đối phương chặn.
+- **Tài liệu tham chiếu:** [GAME_RULES.md](file:///d:/Commander-Chess-AI/docs/GAME_RULES.md#L136-L137), [engine.py](file:///d:/Commander-Chess-AI/packages/commander_game_engine/engine.py#L268-L345), [rules.py](file:///d:/Commander-Chess-AI/packages/commander_game_engine/rules.py#L611-L620)
+
+---
+
+### DEC-025: Hải quân tấn công Hải quân địch tại chỗ (`BOMBARD`) khi bị ngăn cách bởi đất liền (`RULE-NAVY-MISSILE-LAND-001`)
+- **Ngày quyết định:** 28/11/2026
+- **Trạng thái:** CONFIRMED
+- **Quyết định (do Project Owner xác nhận, khớp mục §5 GAME_RULES.md):**
+  - Trong hải chiến (`NAVY` vs `NAVY`, tầm tối đa 4 đoạn — Anh hùng 5 đoạn):
+    - Nếu đường biển/bờ thông suốt (không bị đất liền, ngầm đá, đường chéo cắt góc đất liền và không có tàu chiến khác chắn giữa): bắt buộc ăn **thế chỗ (`CAPTURE` / `CAPTURE_REPLACE`, `@`)**.
+    - Nếu bị **ngăn cách bởi đất liền / mũi đất / ngầm đá** (và không có tàu chiến khác chắn giữa): được phép bắn tên lửa hải đối hải **tại chỗ (`BOMBARD` / `CAPTURE_STAND`, `_@_`)** tiêu diệt tàu chiến địch mà không cần thế chỗ.
+    - Vẫn giữ nguyên quy tắc Q5: không được bắn xuyên qua tàu chiến khác (`NAVY`) để đánh tàu chiến địch phía sau.
+- **Tài liệu tham chiếu:** [GAME_RULES.md](file:///d:/Commander-Chess-AI/docs/GAME_RULES.md#L119), [rules.py](file:///d:/Commander-Chess-AI/packages/commander_game_engine/rules.py#L828-L885), [engine_adapter.py](file:///d:/Commander-Chess-AI/apps/api/src/services/engine_adapter.py#L1650-L1680), [mockGameService.ts](file:///d:/Commander-Chess-AI/apps/web/src/services/mockGameService.ts#L1550-L1580)
+
+---
+
+### DEC-026: Máy bay thoát khỏi vành đai lửa khi phòng không áp sát vs bị bắn hạ nếu ở lại sang lượt sau (`AA_DEFERRED_THREAT`)
+- **Ngày quyết định:** 28/11/2026
+- **Trạng thái:** CONFIRMED
+- **Quyết định (do Project Owner xác nhận):**
+  - Khi quân phòng không (`MISSILE`, `ANTI_AIR`, `NAVY`) di chuyển lại gần khiến Máy bay thường đối phương lọt vào vành đai lửa:
+    1. **Không bắn hạ ngay** ở lượt quân phòng không vừa áp sát.
+    2. **Ở lượt của phe sở hữu Máy bay — được phép rời khỏi an toàn:** Không tính `start_origin in danger` là lý do bắn hạ khi Máy bay thực hiện nước đi thoát ra ô an toàn bên ngoài vành đai lửa (được phép bay qua ô rìa của chính đơn vị phòng không đang áp sát miễn không bay đè qua tọa độ đứng của đơn vị đó và không đi qua/đáp vào vùng của đơn vị phòng không khác). Giao diện cũng chỉ tô cảnh báo `⚠️` cho các điểm đến nằm trong hoặc băng qua vùng phòng không mới.
+    3. **Nếu ở lại trong vành đai lửa sang lượt sau:** Khi phe sở hữu Máy bay kết thúc lượt mà Máy bay thường (không cõng, không phải Anh hùng) vẫn còn nằm trong vành đai lửa phòng không đối phương, vành đai lửa kích hoạt bắn hạ Máy bay (`AIR_SHOT_DOWN`, cộng điểm máy bay và quân cõng nếu có cho đối phương). Nước đi khiến Tư lệnh đang ngồi trong Máy bay bị bắn hạ cuối lượt bị cấm theo quy tắc an toàn Tư lệnh.
+- **Tài liệu tham chiếu:** [GAME_RULES.md](file:///d:/Commander-Chess-AI/docs/GAME_RULES.md#L139), [rules.py](file:///d:/Commander-Chess-AI/packages/commander_game_engine/rules.py#L1178-L1200), [engine.py](file:///d:/Commander-Chess-AI/packages/commander_game_engine/engine.py#L285-L390), [engine_adapter.py](file:///d:/Commander-Chess-AI/apps/api/src/services/engine_adapter.py#L386-L445), [mockGameService.ts](file:///d:/Commander-Chess-AI/apps/web/src/services/mockGameService.ts#L387-L485)
