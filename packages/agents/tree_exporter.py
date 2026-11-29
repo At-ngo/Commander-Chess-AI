@@ -327,6 +327,276 @@ def plot_minimax_tree_from_json(
     return fig
 
 
+def export_mcts_tree_to_dict(
+    agent: Any,
+    state: GameState,
+    top_k_ply1: int = 4,
+    top_k_ply2: int = 2,
+) -> dict[str, Any]:
+    """Trích xuất cây tìm kiếm MCTS từ lượt chạy gần nhất thành cấu trúc dict JSON-serializable."""
+    if not hasattr(agent, "last_root") or agent.last_root is None:
+        agent.select_action(state)
+
+    root = agent.last_root
+    if root is None or not root.children:
+        return {
+            "algorithm": "mcts",
+            "num_simulations": getattr(agent, "num_simulations", 100),
+            "c_puct": getattr(agent, "c_puct", 1.414),
+            "selection_policy": getattr(agent, "selection_policy", "robust_child"),
+            "tree": {
+                "id": "root",
+                "action": None,
+                "visits": getattr(root, "visits", 0) if root else 0,
+                "q_value": getattr(root, "q_value", 0.5) if root else 0.5,
+                "is_best": True,
+                "children": [],
+            },
+        }
+
+    # Best child theo selection policy
+    if getattr(agent, "selection_policy", "robust_child") == "max_value":
+        best_child = max(root.children, key=lambda c: c.q_value)
+    else:
+        best_child = max(root.children, key=lambda c: (c.visits, c.q_value))
+
+    # Sắp xếp các nút con tầng 1 theo visits giảm dần
+    sorted_p1 = sorted(root.children, key=lambda c: (c.visits, c.q_value), reverse=True)
+    top_p1 = sorted_p1[:top_k_ply1]
+
+    c_puct = getattr(agent, "c_puct", 1.414)
+    p1_nodes: list[dict[str, Any]] = []
+
+    for i, c1 in enumerate(top_p1):
+        is_best_p1 = (c1 == best_child)
+        act1_str = format_action_str(c1.action) if c1.action else "None"
+
+        # Tầng 2: Nút con của c1 (nếu có mở rộng)
+        p2_nodes: list[dict[str, Any]] = []
+        if c1.children:
+            best_p2 = max(c1.children, key=lambda c: (c.visits, c.q_value))
+            sorted_p2 = sorted(c1.children, key=lambda c: (c.visits, c.q_value), reverse=True)
+            for j, c2 in enumerate(sorted_p2[:top_k_ply2]):
+                is_best_p2 = is_best_p1 and (c2 == best_p2)
+                act2_str = format_action_str(c2.action) if c2.action else "None"
+                p2_nodes.append({
+                    "id": f"ply2_{i}_{j}",
+                    "action": act2_str,
+                    "visits": c2.visits,
+                    "value_sum": round(float(c2.value_sum), 4),
+                    "q_value": round(float(c2.q_value), 4),
+                    "is_best": is_best_p2,
+                })
+
+        p1_nodes.append({
+            "id": f"ply1_{i}",
+            "action": act1_str,
+            "visits": c1.visits,
+            "value_sum": round(float(c1.value_sum), 4),
+            "q_value": round(float(c1.q_value), 4),
+            "uct_value": round(float(c1.uct_value(c_puct)), 4),
+            "is_best": is_best_p1,
+            "children": p2_nodes,
+        })
+
+    return {
+        "algorithm": "mcts",
+        "num_simulations": getattr(agent, "num_simulations", 100),
+        "c_puct": c_puct,
+        "selection_policy": getattr(agent, "selection_policy", "robust_child"),
+        "best_action": format_action_str(best_child.action) if best_child.action else None,
+        "tree": {
+            "id": "root",
+            "action": None,
+            "visits": root.visits,
+            "q_value": round(float(root.q_value), 4),
+            "is_best": True,
+            "children": p1_nodes,
+        },
+    }
+
+
+def export_mcts_tree_json(
+    agent: Any,
+    state: GameState,
+    output_path: Union[str, Path],
+    top_k_ply1: int = 4,
+    top_k_ply2: int = 2,
+    indent: int = 2,
+) -> Path:
+    """Xuất cây tìm kiếm MCTS ra file JSON."""
+    data = export_mcts_tree_to_dict(agent, state, top_k_ply1=top_k_ply1, top_k_ply2=top_k_ply2)
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=indent)
+    return path
+
+
+def plot_mcts_tree_from_json(
+    json_path_or_dict: Union[str, Path, dict[str, Any]],
+    output_png_path: Union[str, Path, None] = None,
+    figsize: tuple[float, float] = (14.0, 7.5),
+) -> Any:
+    """Đọc dữ liệu cây MCTS từ JSON hoặc dict và vẽ biểu đồ cây phân cấp chuẩn bài báo khoa học."""
+    import matplotlib.pyplot as plt
+
+    if isinstance(json_path_or_dict, (str, Path)):
+        with Path(json_path_or_dict).open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        data = json_path_or_dict
+
+    tree = data.get("tree", {})
+    root_visits = tree.get("visits", 0)
+    root_q = tree.get("q_value", 0.5)
+    p1_children = tree.get("children", [])
+
+    fig, ax = plt.subplots(figsize=figsize, dpi=200)
+    ax.set_xlim(-5.0, 105.0)
+    ax.set_ylim(-2.0, 105.0)
+    ax.axis("off")
+
+    # Vẽ Nút Gốc (Root)
+    rx, ry = 50.0, 92.0
+    ax.text(
+        rx,
+        ry,
+        f"ROOT (MCTS)\nN = {root_visits} visits | Q = {root_q:.3f}",
+        ha="center",
+        va="center",
+        bbox=dict(boxstyle="round,pad=0.55", facecolor="#1e293b", edgecolor="#0f172a", lw=2.0),
+        fontsize=10.5,
+        fontweight="bold",
+        color="white",
+    )
+
+    n_p1 = len(p1_children)
+    if n_p1 == 0:
+        if output_png_path:
+            p_out = Path(output_png_path)
+            p_out.parent.mkdir(parents=True, exist_ok=True)
+            plt.savefig(p_out, bbox_inches="tight")
+            plt.close(fig)
+        return fig
+
+    # Tọa độ Ply 1
+    p1_span = 84.0
+    p1_start = (100.0 - p1_span) / 2.0
+    p1_step = p1_span / max(n_p1 - 1, 1) if n_p1 > 1 else 0.0
+    p1_y = 55.0
+
+    leaf_records: list[tuple[float, float, str, int, float, float, bool]] = []
+
+    for i, c1 in enumerate(p1_children):
+        cx = p1_start + i * p1_step if n_p1 > 1 else 50.0
+        is_best_p1 = c1.get("is_best", False)
+        act1 = c1.get("action", "")
+        v1 = c1.get("visits", 0)
+        q1 = c1.get("q_value", 0.0)
+        uct1 = c1.get("uct_value", 0.0)
+
+        arrow_col = "#16a34a" if is_best_p1 else "#64748b"
+        arrow_lw = 2.5 if is_best_p1 else 1.2
+        box_bg = "#dcfce7" if is_best_p1 else "#f1f5f9"
+        border_col = "#15803d" if is_best_p1 else "#94a3b8"
+
+        # Mũi tên từ Root xuống Ply 1
+        ax.annotate(
+            "",
+            xy=(cx, p1_y + 8.5),
+            xytext=(rx, ry - 6.5),
+            arrowprops=dict(
+                arrowstyle="->",
+                color=arrow_col,
+                lw=arrow_lw,
+                linestyle="solid" if is_best_p1 else "--",
+                mutation_scale=13,
+            ),
+        )
+
+        short_act1 = act1 if len(act1) <= 20 else act1[:18] + ".."
+        star_str = " ★ [ROBUST CHILD]" if is_best_p1 else ""
+        p1_text = (
+            f"{short_act1}{star_str}\n"
+            f"Visits (N): {v1}\n"
+            f"Mean Q: {q1:.4f} | UCT: {uct1:.3f}"
+        )
+
+        ax.text(
+            cx,
+            p1_y,
+            p1_text,
+            ha="center",
+            va="center",
+            bbox=dict(boxstyle="round,pad=0.45", facecolor=box_bg, edgecolor=border_col, lw=arrow_lw),
+            fontsize=8.2,
+            fontweight="bold" if is_best_p1 else "normal",
+            color="#14532d" if is_best_p1 else "#1e293b",
+        )
+
+        # Lấy các con Ply 2
+        p2_children = c1.get("children", [])
+        num_p2 = len(p2_children)
+        if num_p2 > 0:
+            p2_span = (p1_step * 0.82) if n_p1 > 1 else 40.0
+            p2_start_x = cx - p2_span / 2.0
+            p2_step_x = p2_span / max(num_p2, 1)
+            for j, c2 in enumerate(p2_children):
+                lx = p2_start_x + (j + 0.5) * p2_step_x
+                ly = 15.0
+                is_best_p2 = is_best_p1 and c2.get("is_best", False)
+                leaf_records.append((lx, ly, c2.get("action", ""), c2.get("visits", 0), c2.get("q_value", 0.0), cx, is_best_p2))
+
+    # Vẽ Ply 2
+    for lx, ly, act2, v2, q2, parent_x, is_best_p2 in leaf_records:
+        arrow_col = "#16a34a" if is_best_p2 else "#94a3b8"
+        arrow_lw = 2.0 if is_best_p2 else 0.8
+        leaf_bg = "#f0fdf4" if is_best_p2 else "#f8fafc"
+        border_col = "#22c55e" if is_best_p2 else "#cbd5e1"
+
+        ax.annotate(
+            "",
+            xy=(lx, ly + 6.0),
+            xytext=(parent_x, p1_y - 8.5),
+            arrowprops=dict(
+                arrowstyle="->",
+                color=arrow_col,
+                lw=arrow_lw,
+                linestyle="solid" if is_best_p2 else ":",
+                mutation_scale=10,
+            ),
+        )
+
+        short_act2 = act2 if len(act2) <= 18 else act2[:16] + ".."
+        leaf_text = f"{short_act2}\nN: {v2} | Q: {q2:.3f}" + (" ★" if is_best_p2 else "")
+
+        ax.text(
+            lx,
+            ly,
+            leaf_text,
+            ha="center",
+            va="center",
+            bbox=dict(boxstyle="round,pad=0.35", facecolor=leaf_bg, edgecolor=border_col, lw=arrow_lw),
+            fontsize=7.2,
+            fontweight="bold" if is_best_p2 else "normal",
+        )
+
+    plt.title(
+        "Trực quan hóa Cây tìm kiếm MCTS (Monte Carlo Tree Search)\n"
+        "Xanh lá đậm (★): Nước đi được chọn (Robust Child: max lượt thăm N) | Q: Giá trị kỳ vọng chuẩn hóa [0, 1]",
+        fontsize=11.5,
+        fontweight="bold",
+        pad=16,
+    )
+
+    if output_png_path:
+        p_out = Path(output_png_path)
+        p_out.parent.mkdir(parents=True, exist_ok=True)
+        plt.savefig(p_out, bbox_inches="tight")
+        plt.close(fig)
+
+    return fig
 
 
 # ===========================================================================
@@ -656,6 +926,550 @@ def plot_alphabeta_tree_from_json(
     plt.title(
         f"Trực quan hóa Cây tìm kiếm Alpha-Beta (Depth = 2, Cắt tỉa nhánh β ≤ α)\n"
         f"Đỏ đậm (★): Nhánh tối ưu PV | Đỏ chấm [BỊ CẮT TỈA]: Nhánh bị triệt tiêu không cần duyệt",
+        fontsize=11.5,
+        fontweight="bold",
+        pad=16,
+    )
+
+    if output_png_path:
+        p_out = Path(output_png_path)
+        p_out.parent.mkdir(parents=True, exist_ok=True)
+        plt.savefig(p_out, bbox_inches="tight")
+        plt.close(fig)
+
+    return fig
+
+
+def export_mcts_tree_to_dict(
+    agent: Any,
+    state: GameState,
+    top_k_ply1: int = 4,
+    top_k_ply2: int = 2,
+) -> dict[str, Any]:
+    """Trích xuất cây tìm kiếm MCTS từ lượt chạy gần nhất thành cấu trúc dict JSON-serializable."""
+    if not hasattr(agent, "last_root") or agent.last_root is None:
+        agent.select_action(state)
+
+    root = agent.last_root
+    if root is None or not root.children:
+        return {
+            "algorithm": "mcts",
+            "num_simulations": getattr(agent, "num_simulations", 100),
+            "c_puct": getattr(agent, "c_puct", 1.414),
+            "selection_policy": getattr(agent, "selection_policy", "robust_child"),
+            "tree": {
+                "id": "root",
+                "action": None,
+                "visits": getattr(root, "visits", 0) if root else 0,
+                "q_value": getattr(root, "q_value", 0.5) if root else 0.5,
+                "is_best": True,
+                "children": [],
+            },
+        }
+
+    # Best child theo selection policy
+    if getattr(agent, "selection_policy", "robust_child") == "max_value":
+        best_child = max(root.children, key=lambda c: c.q_value)
+    else:
+        best_child = max(root.children, key=lambda c: (c.visits, c.q_value))
+
+    # Sắp xếp các nút con tầng 1 theo visits giảm dần
+    sorted_p1 = sorted(root.children, key=lambda c: (c.visits, c.q_value), reverse=True)
+    top_p1 = sorted_p1[:top_k_ply1]
+
+    c_puct = getattr(agent, "c_puct", 1.414)
+    p1_nodes: list[dict[str, Any]] = []
+
+    for i, c1 in enumerate(top_p1):
+        is_best_p1 = (c1 == best_child)
+        act1_str = format_action_str(c1.action) if c1.action else "None"
+
+        # Tầng 2: Nút con của c1 (nếu có mở rộng)
+        p2_nodes: list[dict[str, Any]] = []
+        if c1.children:
+            best_p2 = max(c1.children, key=lambda c: (c.visits, c.q_value))
+            sorted_p2 = sorted(c1.children, key=lambda c: (c.visits, c.q_value), reverse=True)
+            for j, c2 in enumerate(sorted_p2[:top_k_ply2]):
+                is_best_p2 = is_best_p1 and (c2 == best_p2)
+                act2_str = format_action_str(c2.action) if c2.action else "None"
+                p2_nodes.append({
+                    "id": f"ply2_{i}_{j}",
+                    "action": act2_str,
+                    "visits": c2.visits,
+                    "value_sum": round(float(c2.value_sum), 4),
+                    "q_value": round(float(c2.q_value), 4),
+                    "is_best": is_best_p2,
+                })
+
+        p1_nodes.append({
+            "id": f"ply1_{i}",
+            "action": act1_str,
+            "visits": c1.visits,
+            "value_sum": round(float(c1.value_sum), 4),
+            "q_value": round(float(c1.q_value), 4),
+            "uct_value": round(float(c1.uct_value(c_puct)), 4),
+            "is_best": is_best_p1,
+            "children": p2_nodes,
+        })
+
+    return {
+        "algorithm": "mcts",
+        "num_simulations": getattr(agent, "num_simulations", 100),
+        "c_puct": c_puct,
+        "selection_policy": getattr(agent, "selection_policy", "robust_child"),
+        "best_action": format_action_str(best_child.action) if best_child.action else None,
+        "tree": {
+            "id": "root",
+            "action": None,
+            "visits": root.visits,
+            "q_value": round(float(root.q_value), 4),
+            "is_best": True,
+            "children": p1_nodes,
+        },
+    }
+
+
+def export_mcts_tree_json(
+    agent: Any,
+    state: GameState,
+    output_path: Union[str, Path],
+    top_k_ply1: int = 4,
+    top_k_ply2: int = 2,
+    indent: int = 2,
+) -> Path:
+    """Xuất cây tìm kiếm MCTS ra file JSON."""
+    data = export_mcts_tree_to_dict(agent, state, top_k_ply1=top_k_ply1, top_k_ply2=top_k_ply2)
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=indent)
+    return path
+
+
+def plot_mcts_tree_from_json(
+    json_path_or_dict: Union[str, Path, dict[str, Any]],
+    output_png_path: Union[str, Path, None] = None,
+    figsize: tuple[float, float] = (14.0, 7.5),
+) -> Any:
+    """Đọc dữ liệu cây MCTS từ JSON hoặc dict và vẽ biểu đồ cây phân cấp chuẩn bài báo khoa học."""
+    import matplotlib.pyplot as plt
+
+    if isinstance(json_path_or_dict, (str, Path)):
+        with Path(json_path_or_dict).open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        data = json_path_or_dict
+
+    tree = data.get("tree", {})
+    root_visits = tree.get("visits", 0)
+    root_q = tree.get("q_value", 0.5)
+    p1_children = tree.get("children", [])
+
+    fig, ax = plt.subplots(figsize=figsize, dpi=200)
+    ax.set_xlim(-5.0, 105.0)
+    ax.set_ylim(-2.0, 105.0)
+    ax.axis("off")
+
+    # Vẽ Nút Gốc (Root)
+    rx, ry = 50.0, 92.0
+    ax.text(
+        rx,
+        ry,
+        f"ROOT (MCTS)\nN = {root_visits} visits | Q = {root_q:.3f}",
+        ha="center",
+        va="center",
+        bbox=dict(boxstyle="round,pad=0.55", facecolor="#1e293b", edgecolor="#0f172a", lw=2.0),
+        fontsize=10.5,
+        fontweight="bold",
+        color="white",
+    )
+
+    n_p1 = len(p1_children)
+    if n_p1 == 0:
+        if output_png_path:
+            p_out = Path(output_png_path)
+            p_out.parent.mkdir(parents=True, exist_ok=True)
+            plt.savefig(p_out, bbox_inches="tight")
+            plt.close(fig)
+        return fig
+
+    # Tọa độ Ply 1
+    p1_span = 84.0
+    p1_start = (100.0 - p1_span) / 2.0
+    p1_step = p1_span / max(n_p1 - 1, 1) if n_p1 > 1 else 0.0
+    p1_y = 55.0
+
+    leaf_records: list[tuple[float, float, str, int, float, float, bool]] = []
+
+    for i, c1 in enumerate(p1_children):
+        cx = p1_start + i * p1_step if n_p1 > 1 else 50.0
+        is_best_p1 = c1.get("is_best", False)
+        act1 = c1.get("action", "")
+        v1 = c1.get("visits", 0)
+        q1 = c1.get("q_value", 0.0)
+        uct1 = c1.get("uct_value", 0.0)
+
+        arrow_col = "#16a34a" if is_best_p1 else "#64748b"
+        arrow_lw = 2.5 if is_best_p1 else 1.2
+        box_bg = "#dcfce7" if is_best_p1 else "#f1f5f9"
+        border_col = "#15803d" if is_best_p1 else "#94a3b8"
+
+        # Mũi tên từ Root xuống Ply 1
+        ax.annotate(
+            "",
+            xy=(cx, p1_y + 8.5),
+            xytext=(rx, ry - 6.5),
+            arrowprops=dict(
+                arrowstyle="->",
+                color=arrow_col,
+                lw=arrow_lw,
+                linestyle="solid" if is_best_p1 else "--",
+                mutation_scale=13,
+            ),
+        )
+
+        short_act1 = act1 if len(act1) <= 20 else act1[:18] + ".."
+        star_str = " ★ [ROBUST CHILD]" if is_best_p1 else ""
+        p1_text = (
+            f"{short_act1}{star_str}\n"
+            f"Visits (N): {v1}\n"
+            f"Mean Q: {q1:.4f} | UCT: {uct1:.3f}"
+        )
+
+        ax.text(
+            cx,
+            p1_y,
+            p1_text,
+            ha="center",
+            va="center",
+            bbox=dict(boxstyle="round,pad=0.45", facecolor=box_bg, edgecolor=border_col, lw=arrow_lw),
+            fontsize=8.2,
+            fontweight="bold" if is_best_p1 else "normal",
+            color="#14532d" if is_best_p1 else "#1e293b",
+        )
+
+        # Lấy các con Ply 2
+        p2_children = c1.get("children", [])
+        num_p2 = len(p2_children)
+        if num_p2 > 0:
+            p2_span = (p1_step * 0.82) if n_p1 > 1 else 40.0
+            p2_start_x = cx - p2_span / 2.0
+            p2_step_x = p2_span / max(num_p2, 1)
+            for j, c2 in enumerate(p2_children):
+                lx = p2_start_x + (j + 0.5) * p2_step_x
+                ly = 15.0
+                is_best_p2 = is_best_p1 and c2.get("is_best", False)
+                leaf_records.append((lx, ly, c2.get("action", ""), c2.get("visits", 0), c2.get("q_value", 0.0), cx, is_best_p2))
+
+    # Vẽ Ply 2
+    for lx, ly, act2, v2, q2, parent_x, is_best_p2 in leaf_records:
+        arrow_col = "#16a34a" if is_best_p2 else "#94a3b8"
+        arrow_lw = 2.0 if is_best_p2 else 0.8
+        leaf_bg = "#f0fdf4" if is_best_p2 else "#f8fafc"
+        border_col = "#22c55e" if is_best_p2 else "#cbd5e1"
+
+        ax.annotate(
+            "",
+            xy=(lx, ly + 6.0),
+            xytext=(parent_x, p1_y - 8.5),
+            arrowprops=dict(
+                arrowstyle="->",
+                color=arrow_col,
+                lw=arrow_lw,
+                linestyle="solid" if is_best_p2 else ":",
+                mutation_scale=10,
+            ),
+        )
+
+        short_act2 = act2 if len(act2) <= 18 else act2[:16] + ".."
+        leaf_text = f"{short_act2}\nN: {v2} | Q: {q2:.3f}" + (" ★" if is_best_p2 else "")
+
+        ax.text(
+            lx,
+            ly,
+            leaf_text,
+            ha="center",
+            va="center",
+            bbox=dict(boxstyle="round,pad=0.35", facecolor=leaf_bg, edgecolor=border_col, lw=arrow_lw),
+            fontsize=7.2,
+            fontweight="bold" if is_best_p2 else "normal",
+        )
+
+    plt.title(
+        "Trực quan hóa Cây tìm kiếm MCTS (Monte Carlo Tree Search)\n"
+        "Xanh lá đậm (★): Nước đi được chọn (Robust Child: max lượt thăm N) | Q: Giá trị kỳ vọng chuẩn hóa [0, 1]",
+        fontsize=11.5,
+        fontweight="bold",
+        pad=16,
+    )
+
+    if output_png_path:
+        p_out = Path(output_png_path)
+        p_out.parent.mkdir(parents=True, exist_ok=True)
+        plt.savefig(p_out, bbox_inches="tight")
+        plt.close(fig)
+
+    return fig
+
+
+def export_mcts_tree_to_dict(
+    agent: Any,
+    state: GameState,
+    top_k_ply1: int = 4,
+    top_k_ply2: int = 2,
+) -> dict[str, Any]:
+    """Trích xuất cây tìm kiếm MCTS từ lượt chạy gần nhất thành cấu trúc dict JSON-serializable."""
+    if not hasattr(agent, "last_root") or agent.last_root is None:
+        agent.select_action(state)
+
+    root = agent.last_root
+    if root is None or not root.children:
+        return {
+            "algorithm": "mcts",
+            "num_simulations": getattr(agent, "num_simulations", 100),
+            "c_puct": getattr(agent, "c_puct", 1.414),
+            "selection_policy": getattr(agent, "selection_policy", "robust_child"),
+            "tree": {
+                "id": "root",
+                "action": None,
+                "visits": getattr(root, "visits", 0) if root else 0,
+                "q_value": getattr(root, "q_value", 0.5) if root else 0.5,
+                "is_best": True,
+                "children": [],
+            },
+        }
+
+    # Best child theo selection policy
+    if getattr(agent, "selection_policy", "robust_child") == "max_value":
+        best_child = max(root.children, key=lambda c: c.q_value)
+    else:
+        best_child = max(root.children, key=lambda c: (c.visits, c.q_value))
+
+    # Sắp xếp các nút con tầng 1 theo visits giảm dần
+    sorted_p1 = sorted(root.children, key=lambda c: (c.visits, c.q_value), reverse=True)
+    top_p1 = sorted_p1[:top_k_ply1]
+
+    c_puct = getattr(agent, "c_puct", 1.414)
+    p1_nodes: list[dict[str, Any]] = []
+
+    for i, c1 in enumerate(top_p1):
+        is_best_p1 = (c1 == best_child)
+        act1_str = format_action_str(c1.action) if c1.action else "None"
+
+        # Tầng 2: Nút con của c1 (nếu có mở rộng)
+        p2_nodes: list[dict[str, Any]] = []
+        if c1.children:
+            best_p2 = max(c1.children, key=lambda c: (c.visits, c.q_value))
+            sorted_p2 = sorted(c1.children, key=lambda c: (c.visits, c.q_value), reverse=True)
+            for j, c2 in enumerate(sorted_p2[:top_k_ply2]):
+                is_best_p2 = is_best_p1 and (c2 == best_p2)
+                act2_str = format_action_str(c2.action) if c2.action else "None"
+                p2_nodes.append({
+                    "id": f"ply2_{i}_{j}",
+                    "action": act2_str,
+                    "visits": c2.visits,
+                    "value_sum": round(float(c2.value_sum), 4),
+                    "q_value": round(float(c2.q_value), 4),
+                    "is_best": is_best_p2,
+                })
+
+        p1_nodes.append({
+            "id": f"ply1_{i}",
+            "action": act1_str,
+            "visits": c1.visits,
+            "value_sum": round(float(c1.value_sum), 4),
+            "q_value": round(float(c1.q_value), 4),
+            "uct_value": round(float(c1.uct_value(c_puct)), 4),
+            "is_best": is_best_p1,
+            "children": p2_nodes,
+        })
+
+    return {
+        "algorithm": "mcts",
+        "num_simulations": getattr(agent, "num_simulations", 100),
+        "c_puct": c_puct,
+        "selection_policy": getattr(agent, "selection_policy", "robust_child"),
+        "best_action": format_action_str(best_child.action) if best_child.action else None,
+        "tree": {
+            "id": "root",
+            "action": None,
+            "visits": root.visits,
+            "q_value": round(float(root.q_value), 4),
+            "is_best": True,
+            "children": p1_nodes,
+        },
+    }
+
+
+def export_mcts_tree_json(
+    agent: Any,
+    state: GameState,
+    output_path: Union[str, Path],
+    top_k_ply1: int = 4,
+    top_k_ply2: int = 2,
+    indent: int = 2,
+) -> Path:
+    """Xuất cây tìm kiếm MCTS ra file JSON."""
+    data = export_mcts_tree_to_dict(agent, state, top_k_ply1=top_k_ply1, top_k_ply2=top_k_ply2)
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=indent)
+    return path
+
+
+def plot_mcts_tree_from_json(
+    json_path_or_dict: Union[str, Path, dict[str, Any]],
+    output_png_path: Union[str, Path, None] = None,
+    figsize: tuple[float, float] = (14.0, 7.5),
+) -> Any:
+    """Đọc dữ liệu cây MCTS từ JSON hoặc dict và vẽ biểu đồ cây phân cấp chuẩn bài báo khoa học."""
+    import matplotlib.pyplot as plt
+
+    if isinstance(json_path_or_dict, (str, Path)):
+        with Path(json_path_or_dict).open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        data = json_path_or_dict
+
+    tree = data.get("tree", {})
+    root_visits = tree.get("visits", 0)
+    root_q = tree.get("q_value", 0.5)
+    p1_children = tree.get("children", [])
+
+    fig, ax = plt.subplots(figsize=figsize, dpi=200)
+    ax.set_xlim(-5.0, 105.0)
+    ax.set_ylim(-2.0, 105.0)
+    ax.axis("off")
+
+    # Vẽ Nút Gốc (Root)
+    rx, ry = 50.0, 92.0
+    ax.text(
+        rx,
+        ry,
+        f"ROOT (MCTS)\nN = {root_visits} visits | Q = {root_q:.3f}",
+        ha="center",
+        va="center",
+        bbox=dict(boxstyle="round,pad=0.55", facecolor="#1e293b", edgecolor="#0f172a", lw=2.0),
+        fontsize=10.5,
+        fontweight="bold",
+        color="white",
+    )
+
+    n_p1 = len(p1_children)
+    if n_p1 == 0:
+        if output_png_path:
+            p_out = Path(output_png_path)
+            p_out.parent.mkdir(parents=True, exist_ok=True)
+            plt.savefig(p_out, bbox_inches="tight")
+            plt.close(fig)
+        return fig
+
+    # Tọa độ Ply 1
+    p1_span = 84.0
+    p1_start = (100.0 - p1_span) / 2.0
+    p1_step = p1_span / max(n_p1 - 1, 1) if n_p1 > 1 else 0.0
+    p1_y = 55.0
+
+    leaf_records: list[tuple[float, float, str, int, float, float, bool]] = []
+
+    for i, c1 in enumerate(p1_children):
+        cx = p1_start + i * p1_step if n_p1 > 1 else 50.0
+        is_best_p1 = c1.get("is_best", False)
+        act1 = c1.get("action", "")
+        v1 = c1.get("visits", 0)
+        q1 = c1.get("q_value", 0.0)
+        uct1 = c1.get("uct_value", 0.0)
+
+        arrow_col = "#16a34a" if is_best_p1 else "#64748b"
+        arrow_lw = 2.5 if is_best_p1 else 1.2
+        box_bg = "#dcfce7" if is_best_p1 else "#f1f5f9"
+        border_col = "#15803d" if is_best_p1 else "#94a3b8"
+
+        # Mũi tên từ Root xuống Ply 1
+        ax.annotate(
+            "",
+            xy=(cx, p1_y + 8.5),
+            xytext=(rx, ry - 6.5),
+            arrowprops=dict(
+                arrowstyle="->",
+                color=arrow_col,
+                lw=arrow_lw,
+                linestyle="solid" if is_best_p1 else "--",
+                mutation_scale=13,
+            ),
+        )
+
+        short_act1 = act1 if len(act1) <= 20 else act1[:18] + ".."
+        star_str = " ★ [ROBUST CHILD]" if is_best_p1 else ""
+        p1_text = (
+            f"{short_act1}{star_str}\n"
+            f"Visits (N): {v1}\n"
+            f"Mean Q: {q1:.4f} | UCT: {uct1:.3f}"
+        )
+
+        ax.text(
+            cx,
+            p1_y,
+            p1_text,
+            ha="center",
+            va="center",
+            bbox=dict(boxstyle="round,pad=0.45", facecolor=box_bg, edgecolor=border_col, lw=arrow_lw),
+            fontsize=8.2,
+            fontweight="bold" if is_best_p1 else "normal",
+            color="#14532d" if is_best_p1 else "#1e293b",
+        )
+
+        # Lấy các con Ply 2
+        p2_children = c1.get("children", [])
+        num_p2 = len(p2_children)
+        if num_p2 > 0:
+            p2_span = (p1_step * 0.82) if n_p1 > 1 else 40.0
+            p2_start_x = cx - p2_span / 2.0
+            p2_step_x = p2_span / max(num_p2, 1)
+            for j, c2 in enumerate(p2_children):
+                lx = p2_start_x + (j + 0.5) * p2_step_x
+                ly = 15.0
+                is_best_p2 = is_best_p1 and c2.get("is_best", False)
+                leaf_records.append((lx, ly, c2.get("action", ""), c2.get("visits", 0), c2.get("q_value", 0.0), cx, is_best_p2))
+
+    # Vẽ Ply 2
+    for lx, ly, act2, v2, q2, parent_x, is_best_p2 in leaf_records:
+        arrow_col = "#16a34a" if is_best_p2 else "#94a3b8"
+        arrow_lw = 2.0 if is_best_p2 else 0.8
+        leaf_bg = "#f0fdf4" if is_best_p2 else "#f8fafc"
+        border_col = "#22c55e" if is_best_p2 else "#cbd5e1"
+
+        ax.annotate(
+            "",
+            xy=(lx, ly + 6.0),
+            xytext=(parent_x, p1_y - 8.5),
+            arrowprops=dict(
+                arrowstyle="->",
+                color=arrow_col,
+                lw=arrow_lw,
+                linestyle="solid" if is_best_p2 else ":",
+                mutation_scale=10,
+            ),
+        )
+
+        short_act2 = act2 if len(act2) <= 18 else act2[:16] + ".."
+        leaf_text = f"{short_act2}\nN: {v2} | Q: {q2:.3f}" + (" ★" if is_best_p2 else "")
+
+        ax.text(
+            lx,
+            ly,
+            leaf_text,
+            ha="center",
+            va="center",
+            bbox=dict(boxstyle="round,pad=0.35", facecolor=leaf_bg, edgecolor=border_col, lw=arrow_lw),
+            fontsize=7.2,
+            fontweight="bold" if is_best_p2 else "normal",
+        )
+
+    plt.title(
+        "Trực quan hóa Cây tìm kiếm MCTS (Monte Carlo Tree Search)\n"
+        "Xanh lá đậm (★): Nước đi được chọn (Robust Child: max lượt thăm N) | Q: Giá trị kỳ vọng chuẩn hóa [0, 1]",
         fontsize=11.5,
         fontweight="bold",
         pad=16,

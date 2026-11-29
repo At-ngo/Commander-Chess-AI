@@ -48,6 +48,9 @@ try:
         export_alphabeta_tree_json,
         export_alphabeta_tree_to_dict,
         plot_alphabeta_tree_from_json,
+        export_mcts_tree_json,
+        export_mcts_tree_to_dict,
+        plot_mcts_tree_from_json,
     )
 except ImportError:
     pass
@@ -62,4 +65,53 @@ else:
         "export_alphabeta_tree_json",
         "export_alphabeta_tree_to_dict",
         "plot_alphabeta_tree_from_json",
+        "export_mcts_tree_json",
+        "export_mcts_tree_to_dict",
+        "plot_mcts_tree_from_json",
+    ])
+
+try:
+    from .mcts_agent import MCTSAgent, MCTSNode, sigmoid_reward
+except ImportError:
+    pass
+else:
+    __all__.extend([
+        "MCTSAgent",
+        "MCTSNode",
+        "sigmoid_reward",
+    ])
+
+try:
+    from .mlp_model import (
+        ACTION_SPACE_SIZE,
+        FEATURE_DIM,
+        DualMLP,
+        PolicyMLP,
+        ValueMLP,
+        encode_action_to_index,
+        encode_board_state,
+        get_legal_action_mask,
+        load_mlp_checkpoint,
+        save_mlp_checkpoint,
+    )
+    from .neural_agent import DualMLPAgent, MLPPolicyAgent, MLPValueAgent
+    from .reinforce_agent import ReinforceAgent
+except ImportError:
+    pass
+else:
+    __all__.extend([
+        "ACTION_SPACE_SIZE",
+        "FEATURE_DIM",
+        "DualMLP",
+        "PolicyMLP",
+        "ValueMLP",
+        "encode_action_to_index",
+        "encode_board_state",
+        "get_legal_action_mask",
+        "load_mlp_checkpoint",
+        "save_mlp_checkpoint",
+        "DualMLPAgent",
+        "MLPPolicyAgent",
+        "MLPValueAgent",
+        "ReinforceAgent",
     ])
