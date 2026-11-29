@@ -20,6 +20,8 @@ _BUILTIN_CANDIDATES: dict[str, tuple[str, str]] = {
     "minimax": ("agents.minimax_agent", "MinimaxAgent"),
     "alphabeta": ("agents.alpha_beta_agent", "AlphaBetaAgent"),
     "mcts": ("agents.mcts_agent", "MCTSAgent"),
+    "neural": ("agents.neural_agent", "MLPValueAgent"),
+    "reinforce": ("agents.reinforce_agent", "ReinforceAgent"),
 }
 
 _ALIASES: dict[str, str] = {
@@ -34,6 +36,11 @@ _ALIASES: dict[str, str] = {
     "alphabetaagent": "alphabeta",
     "alpha_beta": "alphabeta",
     "mctsagent": "mcts",
+    "mlp": "neural",
+    "neuralagent": "neural",
+    "neural_agent": "neural",
+    "reinforceagent": "reinforce",
+    "reinforce_agent": "reinforce",
 }
 
 

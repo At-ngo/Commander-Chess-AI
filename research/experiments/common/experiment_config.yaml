@@ -107,10 +107,29 @@ agent_configs:
   mcts:
     algorithm: "mcts"
     class_name: "MCTSAgent"
+    agent_config_id: "MCTS_N100_c1414"
     seed: 2026
-    iterations: 200
-    exploration_c: 1.414
-    max_rollout_steps: 60
+    num_simulations: 100
+    c_puct: 1.414
+    candidate_k: 20
+    selection_policy: "robust"
+    move_ordering: true
+  neural:
+    algorithm: "neural_mlp"
+    class_name: "MLPValueAgent"
+    agent_config_id: "Neural_MLP_Value"
+    seed: 2026
+    checkpoint_path: "research/checkpoints/best_supervised_valuemlp.pt"
+    device: "auto"
+  reinforce:
+    algorithm: "reinforce_rl"
+    class_name: "ReinforceAgent"
+    agent_config_id: "REINFORCE_PG"
+    seed: 2026
+    checkpoint_path: "research/checkpoints/best_reinforce_agent.pt"
+    gamma: 0.99
+    is_training: false
+    device: "auto"
 
 experiments:
   07_test_random_agent:
@@ -155,10 +174,30 @@ experiments:
 
   12_test_mcts:
     experiment_id: "12_test_mcts"
-    description: "Kiểm thử MCTSAgent theo số vòng mô phỏng và hệ số UCB."
+    description: "Kiểm thử MCTSAgent theo số vòng mô phỏng, hệ số UCB và đối đầu các baselines."
     agent_a: "mcts"
     agent_b: "heuristic"
-    games_per_pair: 20
+    games_per_pair: 200
+    wandb_project: "commander-chess-ai"
+    wandb_group: "mcts-agent"
+
+  13_test_neural_agent:
+    experiment_id: "13_test_neural_agent"
+    description: "Kiểm thử NeuralNetworkAgent (MLP Level 5) đánh giá lá và Action Masking."
+    agent_a: "neural"
+    agent_b: "heuristic"
+    games_per_pair: 200
+    wandb_project: "commander-chess-ai"
+    wandb_group: "neural-agent"
+
+  14_test_reinforce_agent:
+    experiment_id: "14_test_reinforce_agent"
+    description: "Kiểm thử ReinforceAgent (Policy Gradient REINFORCE Level 6) với Baseline Value Network."
+    agent_a: "reinforce"
+    agent_b: "heuristic"
+    games_per_pair: 200
+    wandb_project: "commander-chess-ai"
+    wandb_group: "reinforce-agent"
 
   13_compare_agents:
     experiment_id: "13_compare_agents"
