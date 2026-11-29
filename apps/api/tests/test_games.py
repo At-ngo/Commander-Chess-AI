@@ -109,3 +109,69 @@ def test_compound_action_turn_management(client):
     assert actor_piece is not None
     assert actor_piece["side"] == "BLUE"
 
+
+def test_human_vs_ai_player_side_blue(client):
+    create_res = client.post(
+        "/api/v1/games",
+        json={
+            "mode": "HUMAN_VS_AI",
+            "player_side": "BLUE",
+            "red_agent_id": "RANDOM_AGENT",
+        },
+    )
+    assert create_res.status_code == 201
+    game_data = create_res.json()
+    game_id = game_data["game_id"]
+    assert game_data["player_side"] == "BLUE"
+    assert game_data["red_agent_id"] == "RANDOM_AGENT"
+    assert game_data["side_to_move"] == "RED"
+
+    # end-turn không được lật lượt của AI (RED) sang người chơi (BLUE) khi đang chờ AI đi
+    end_res = client.post(
+        f"/api/v1/games/{game_id}/end-turn",
+        json={"state_version": game_data["state_version"]},
+    )
+    assert end_res.status_code == 200
+    assert end_res.json()["side_to_move"] == "RED"
+
+    # AI (RED) đi nước mở màn
+    ai_res = client.post(f"/api/v1/games/{game_id}/ai-step", json={"time_budget_ms": 500})
+    assert ai_res.status_code == 200
+    ai_data = ai_res.json()
+    actor_id = ai_data["event"]["actor_id"]
+    actor_piece = next((p for p in game_data["pieces"] if p["piece_id"] == actor_id), None)
+    assert actor_piece is not None
+    assert actor_piece["side"] == "RED"
+    assert ai_data["game_state"]["player_side"] == "BLUE"
+    assert ai_data["game_state"]["red_agent_id"] == "RANDOM_AGENT"
+
+    # Nếu AI kết thúc lượt (không phải STACK_ACTIVE), người chơi (BLUE) đi nước thứ 2, rồi AI (RED) đi nước thứ 3
+    gs_after_ai1 = ai_data["game_state"]
+    if gs_after_ai1["side_to_move"] == "BLUE":
+        blue_action = gs_after_ai1["legal_actions"][0]
+        human_res = client.post(
+            f"/api/v1/games/{game_id}/actions",
+            json={
+                "action_type": blue_action["action_type"],
+                "piece_id": blue_action["piece_id"],
+                "to_pos": blue_action["to_pos"],
+                "target_piece_id": blue_action.get("target_piece_id"),
+                "state_version": gs_after_ai1["state_version"],
+                "carry_cargo": blue_action.get("carry_cargo", True),
+            },
+        )
+        assert human_res.status_code == 200
+        gs_after_human = human_res.json()["game_state"]
+        assert gs_after_human["player_side"] == "BLUE"
+        assert gs_after_human["red_agent_id"] == "RANDOM_AGENT"
+        assert gs_after_human["side_to_move"] == "RED"
+
+        ai_res2 = client.post(f"/api/v1/games/{game_id}/ai-step", json={"time_budget_ms": 500})
+        assert ai_res2.status_code == 200
+        ai2_actor_id = ai_res2.json()["event"]["actor_id"]
+        ai2_piece = next((p for p in gs_after_human["pieces"] if p["piece_id"] == ai2_actor_id), None)
+        assert ai2_piece is not None
+        assert ai2_piece["side"] == "RED"
+        assert ai_res2.json()["game_state"]["player_side"] == "BLUE"
+
+

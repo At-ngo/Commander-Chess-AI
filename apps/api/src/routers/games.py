@@ -7,6 +7,7 @@ import uuid
 import random
 from fastapi import APIRouter, HTTPException, status
 
+from ..models.enums import Side
 from ..models.game import (
     GameState,
     CreateGameRequest,
@@ -118,9 +119,12 @@ def end_turn(game_id: str, request: EndTurnRequest) -> GameState:
         except ValueError:
             pass
 
-    if state.side_to_move == Side.BLUE and state.turn_phase != TurnPhase.STACK_ACTIVE and state.mode.value == "HUMAN_VS_AI":
-        # Đã là lượt của AI trong HUMAN_VS_AI, không lật ngược lại lượt của người chơi
-        return state
+    if state.mode.value == "HUMAN_VS_AI" and state.turn_phase != TurnPhase.STACK_ACTIVE:
+        player_side = state.player_side or Side.RED
+        ai_side = Side.BLUE if player_side == Side.RED else Side.RED
+        if state.side_to_move == ai_side:
+            # Đã là lượt của AI trong HUMAN_VS_AI, không lật ngược lại lượt của người chơi
+            return state
 
     actor_side = state.side_to_move
     next_side = Side.BLUE if actor_side == Side.RED else Side.RED

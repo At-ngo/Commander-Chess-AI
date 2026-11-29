@@ -2191,6 +2191,226 @@ class TestConfirmedRulesDec020(unittest.TestCase):
             self.assertEqual(d_after.carried_by_id, "red_tank_1")
             self.assertEqual(t_after.position, Position(x=5, y=4))
 
+    def test_navy_coast_capture_replace_and_ship_blocker_dec_023(self):
+        """DEC-023: Tàu chiến (5,2) ăn Cao xạ (8,2) thế chỗ vượt quân bộ địch, nhưng bị cản bởi tàu chiến khác."""
+        r_cmd = PieceState(piece_id="r_cmd", side=Side.RED, type=PieceType.COMMANDER, position=Position(x=6, y=0))
+        b_cmd = PieceState(piece_id="b_cmd", side=Side.BLUE, type=PieceType.COMMANDER, position=Position(x=7, y=11))
+        r_navy = PieceState(piece_id="r_navy", side=Side.RED, type=PieceType.NAVY, position=Position(x=2, y=5))
+        b_inf = PieceState(piece_id="b_inf", side=Side.BLUE, type=PieceType.INFANTRY, position=Position(x=2, y=7))
+        b_aa = PieceState(piece_id="b_aa", side=Side.BLUE, type=PieceType.ANTI_AIR, position=Position(x=2, y=8))
+
+        mock_adapter = MockEngineAdapter()
+        for adapter_name, adapter in [("Authoritative", default_engine_adapter), ("Mock", mock_adapter)]:
+            st = self._state([r_cmd, b_cmd, r_navy, b_inf, b_aa], side_to_move=Side.RED)
+            navy_acts = [a for a in adapter.get_legal_actions(st) if a.piece_id == "r_navy"]
+            self.assertTrue(
+                any(a.action_type == ActionType.MOVE and a.to_pos == Position(x=2, y=9) for a in navy_acts),
+                f"[{adapter_name}] Tàu chiến phải đi xuyên quân bộ địch tới (9,2)",
+            )
+            aa_acts = [a for a in navy_acts if a.to_pos == Position(x=2, y=8)]
+            self.assertEqual(len(aa_acts), 1)
+            self.assertEqual(
+                aa_acts[0].action_type,
+                ActionType.CAPTURE_REPLACE,
+                f"[{adapter_name}] Tàu chiến (5,2) ăn Cao xạ (8,2) phải CAPTURE_REPLACE",
+            )
+
+            # Nếu thay b_inf ở (7,2) bằng tàu chiến b_navy_mid + thêm tàu b_navy_back ở (9,2)
+            b_navy_mid = PieceState(piece_id="b_navy_mid", side=Side.BLUE, type=PieceType.NAVY, position=Position(x=2, y=7))
+            b_navy_back = PieceState(piece_id="b_navy_back", side=Side.BLUE, type=PieceType.NAVY, position=Position(x=2, y=9))
+            st_ship = self._state([r_cmd, b_cmd, r_navy, b_navy_mid, b_aa, b_navy_back], side_to_move=Side.RED)
+            ship_acts = [a for a in adapter.get_legal_actions(st_ship) if a.piece_id == "r_navy"]
+            self.assertFalse(
+                any(a.to_pos == Position(x=2, y=9) for a in ship_acts),
+                f"[{adapter_name}] Không được ăn xuyên tàu chiến để đánh tàu chiến phía sau",
+            )
+            aa_ship_acts = [a for a in ship_acts if a.to_pos == Position(x=2, y=8)]
+            self.assertEqual(len(aa_ship_acts), 1)
+            self.assertEqual(
+                aa_ship_acts[0].action_type,
+                ActionType.CAPTURE_STAND,
+                f"[{adapter_name}] Bị tàu chiến chắn ở (7,2) thì bắn Cao xạ (8,2) dùng CAPTURE_STAND",
+            )
+
+    def test_aircraft_shot_down_in_aa_transit_does_not_capture_target_dec_024(self):
+        """DEC-024: Máy bay Đỏ (3,6) ăn Máy bay Xanh (7,2) qua vùng phòng không Tàu chiến Xanh (6,4) -> Đỏ rơi, Xanh sống."""
+        r_cmd = PieceState(piece_id="r_cmd", side=Side.RED, type=PieceType.COMMANDER, position=Position(x=6, y=0))
+        b_cmd = PieceState(piece_id="b_cmd", side=Side.BLUE, type=PieceType.COMMANDER, position=Position(x=7, y=11))
+        r_air = PieceState(piece_id="r_air", side=Side.RED, type=PieceType.AIRCRAFT, position=Position(x=6, y=3))
+        b_air = PieceState(piece_id="b_air", side=Side.BLUE, type=PieceType.AIRCRAFT, position=Position(x=2, y=7))
+        b_navy = PieceState(piece_id="b_navy", side=Side.BLUE, type=PieceType.NAVY, position=Position(x=4, y=6))
+
+        mock_adapter = MockEngineAdapter()
+        for adapter_name, adapter in [("Authoritative", default_engine_adapter), ("Mock", mock_adapter)]:
+            st = self._state([r_cmd, b_cmd, r_air, b_air, b_navy], side_to_move=Side.RED)
+            req = ActionRequest(
+                piece_id="r_air",
+                action_type=ActionType.CAPTURE_REPLACE,
+                to_pos=Position(x=2, y=7),
+                target_piece_id="b_air",
+                state_version=st.state_version,
+            )
+            next_st, evt = adapter.apply_action(st, req)
+            r_air_after = next(p for p in next_st.pieces if p.piece_id == "r_air")
+            b_air_after = next(p for p in next_st.pieces if p.piece_id == "b_air")
+            self.assertFalse(r_air_after.is_alive, f"[{adapter_name}] Máy bay Đỏ phải bị bắn hạ")
+            self.assertTrue(b_air_after.is_alive, f"[{adapter_name}] Máy bay Xanh ở (7,2) phải còn sống")
+            self.assertEqual(next_st.scores[Side.RED], 0, f"[{adapter_name}] Đỏ không được cộng điểm ăn quân")
+            self.assertEqual(next_st.scores[Side.BLUE], 40, f"[{adapter_name}] Xanh được cộng 40đ bắn rơi máy bay")
+            self.assertEqual(evt.event_type, EventType.AIR_SHOT_DOWN, f"[{adapter_name}] Sự kiện phải là AIR_SHOT_DOWN")
+            self.assertIn('@"', evt.notation, f"[{adapter_name}] Biên bản phải dùng ký hiệu @\"")
+
+            # Khi Máy bay Đỏ (4, 1) đánh TRỰC TIẾP Tàu chiến Xanh (6, 1) (2 ô thẳng, không có phòng không khác chắn) -> 1 đổi 1 AIR_EXCHANGE
+            st_navy = self._state(
+                [
+                    r_cmd,
+                    b_cmd,
+                    PieceState(piece_id="r_air", side=Side.RED, type=PieceType.AIRCRAFT, position=Position(x=1, y=4)),
+                    PieceState(piece_id="b_navy", side=Side.BLUE, type=PieceType.NAVY, position=Position(x=1, y=6)),
+                ],
+                side_to_move=Side.RED,
+            )
+            req_navy = ActionRequest(
+                piece_id="r_air",
+                action_type=ActionType.CAPTURE_STAND,
+                to_pos=Position(x=1, y=6),
+                target_piece_id="b_navy",
+                state_version=st_navy.state_version,
+            )
+            next_st_navy, evt_navy = adapter.apply_action(st_navy, req_navy)
+            self.assertFalse(next(p for p in next_st_navy.pieces if p.piece_id == "r_air").is_alive)
+            self.assertFalse(next(p for p in next_st_navy.pieces if p.piece_id == "b_navy").is_alive)
+            self.assertEqual(next_st_navy.scores[Side.RED], 80)
+            self.assertEqual(next_st_navy.scores[Side.BLUE], 40)
+            self.assertEqual(evt_navy.event_type, EventType.AIR_EXCHANGE)
+            self.assertIn("><", evt_navy.notation)
+
+            # Tên lửa Đỏ (5, 5), Máy bay Đỏ (5, 7) nằm trong vành đai lửa Tên lửa (5, 5), Máy bay Xanh (7, 5) ăn (5, 7) -> 1 đổi 1 AIR_EXCHANGE!
+            st_ring = self._state(
+                [
+                    r_cmd,
+                    b_cmd,
+                    PieceState(piece_id="r_msl", side=Side.RED, type=PieceType.MISSILE, position=Position(x=5, y=5)),
+                    PieceState(piece_id="r_air", side=Side.RED, type=PieceType.AIRCRAFT, position=Position(x=7, y=5)),
+                    PieceState(piece_id="b_air", side=Side.BLUE, type=PieceType.AIRCRAFT, position=Position(x=5, y=7)),
+                ],
+                side_to_move=Side.BLUE,
+            )
+            req_ring = ActionRequest(
+                piece_id="b_air",
+                action_type=ActionType.CAPTURE_REPLACE,
+                to_pos=Position(x=7, y=5),
+                target_piece_id="r_air",
+                state_version=st_ring.state_version,
+            )
+            next_st_ring, evt_ring = adapter.apply_action(st_ring, req_ring)
+            self.assertFalse(next(p for p in next_st_ring.pieces if p.piece_id == "b_air").is_alive)
+            self.assertFalse(next(p for p in next_st_ring.pieces if p.piece_id == "r_air").is_alive)
+            self.assertTrue(next(p for p in next_st_ring.pieces if p.piece_id == "r_msl").is_alive)
+            self.assertEqual(next_st_ring.scores[Side.RED], 40)
+            self.assertEqual(next_st_ring.scores[Side.BLUE], 40)
+            self.assertEqual(evt_ring.event_type, EventType.AIR_EXCHANGE)
+            self.assertIn("><", evt_ring.notation)
+
+    def test_navy_bombards_enemy_navy_across_land_dec_025(self):
+        """DEC-025: Tàu chiến bị vướng đất liền/ngầm đá bắn Tàu chiến địch tại chỗ (CAPTURE_STAND); thông thoáng thì thế chỗ (CAPTURE_REPLACE)."""
+        r_cmd = PieceState(piece_id="r_cmd", side=Side.RED, type=PieceType.COMMANDER, position=Position(x=6, y=0))
+        b_cmd = PieceState(piece_id="b_cmd", side=Side.BLUE, type=PieceType.COMMANDER, position=Position(x=7, y=11))
+        r_navy = PieceState(piece_id="r_navy", side=Side.RED, type=PieceType.NAVY, position=Position(x=2, y=4))
+        b_navy_land = PieceState(piece_id="b_navy_land", side=Side.BLUE, type=PieceType.NAVY, position=Position(x=4, y=6))
+        b_navy_open = PieceState(piece_id="b_navy_open", side=Side.BLUE, type=PieceType.NAVY, position=Position(x=2, y=6))
+
+        mock_adapter = MockEngineAdapter()
+        for adapter_name, adapter in [("Authoritative", default_engine_adapter), ("Mock", mock_adapter)]:
+            st = self._state([r_cmd, b_cmd, r_navy, b_navy_land, b_navy_open], side_to_move=Side.RED)
+            navy_acts = [a for a in adapter.get_legal_actions(st) if a.piece_id == "r_navy"]
+            land_acts = [a for a in navy_acts if a.to_pos == Position(x=4, y=6)]
+            self.assertEqual(len(land_acts), 1, f"[{adapter_name}] Phải bắn được b_navy_land tại (6,4) qua đất liền")
+            self.assertEqual(land_acts[0].action_type, ActionType.CAPTURE_STAND, f"[{adapter_name}] Vướng đất liền phải dùng CAPTURE_STAND")
+
+            next_st, evt = adapter.apply_action(
+                st,
+                ActionRequest(
+                    action_type=ActionType.CAPTURE_STAND,
+                    piece_id="r_navy",
+                    to_pos=Position(x=4, y=6),
+                    target_piece_id="b_navy_land",
+                    state_version=st.state_version,
+                ),
+            )
+            r_after = next(p for p in next_st.pieces if p.piece_id == "r_navy")
+            b_after = next(p for p in next_st.pieces if p.piece_id == "b_navy_land")
+            self.assertEqual(r_after.position, Position(x=2, y=4), f"[{adapter_name}] Tàu Đỏ phải đứng nguyên tại chỗ")
+            self.assertFalse(b_after.is_alive, f"[{adapter_name}] Tàu Xanh bị tiêu diệt")
+
+            open_acts = [a for a in navy_acts if a.to_pos == Position(x=2, y=6)]
+            self.assertEqual(len(open_acts), 1)
+            self.assertEqual(open_acts[0].action_type, ActionType.CAPTURE_REPLACE, f"[{adapter_name}] Đường thông thoáng phải thế chỗ")
+
+    def test_missile_approaches_aircraft_escape_vs_stay_dec_026(self):
+        """DEC-026 / AA_DEFERRED_THREAT: Khi Tên lửa tiến lại gần Máy bay:
+        1) Máy bay không chết ở lượt Tên lửa áp sát;
+        2) Tới lượt Máy bay: bay rời khỏi vành đai lửa ra ô an toàn -> sống sót;
+        3) Ở lại trong vành đai lửa (đi quân khác) -> kết thúc lượt sang lượt sau bị bắn hạ.
+        """
+        r_cmd = PieceState(piece_id="r_cmd", side=Side.RED, type=PieceType.COMMANDER, position=Position(x=6, y=0))
+        r_inf = PieceState(piece_id="r_inf", side=Side.RED, type=PieceType.INFANTRY, position=Position(x=3, y=2))
+        r_inf2 = PieceState(piece_id="r_inf2", side=Side.RED, type=PieceType.INFANTRY, position=Position(x=9, y=2))
+        r_air = PieceState(piece_id="r_air", side=Side.RED, type=PieceType.AIRCRAFT, position=Position(x=6, y=5))
+        b_cmd = PieceState(piece_id="b_cmd", side=Side.BLUE, type=PieceType.COMMANDER, position=Position(x=7, y=11))
+        b_inf = PieceState(piece_id="b_inf", side=Side.BLUE, type=PieceType.INFANTRY, position=Position(x=3, y=10))
+        b_inf2 = PieceState(piece_id="b_inf2", side=Side.BLUE, type=PieceType.INFANTRY, position=Position(x=9, y=10))
+        b_msl = PieceState(piece_id="b_msl", side=Side.BLUE, type=PieceType.MISSILE, position=Position(x=5, y=7))
+
+        mock_adapter = MockEngineAdapter()
+        for adapter_name, adapter in [("Authoritative", default_engine_adapter), ("Mock", mock_adapter)]:
+            st = self._state([r_cmd, r_inf, r_inf2, r_air, b_cmd, b_inf, b_inf2, b_msl], side_to_move=Side.BLUE)
+
+            # 1) Tên lửa Xanh (y=7, x=5) tiến tới (y=5, x=5) áp sát Máy bay Đỏ (y=5, x=6)
+            st_after_msl, _ = adapter.apply_action(
+                st,
+                ActionRequest(
+                    action_type=ActionType.MOVE,
+                    piece_id="b_msl",
+                    to_pos=Position(x=5, y=5),
+                    state_version=st.state_version,
+                ),
+            )
+            self.assertTrue(
+                next(p for p in st_after_msl.pieces if p.piece_id == "r_air").is_alive,
+                f"[{adapter_name}] Máy bay Đỏ không bị bắn hạ ngay khi Tên lửa mới áp sát",
+            )
+
+            # 2) Lượt Đỏ: Máy bay Đỏ (y=5, x=6) bay thoát ra (y=5, x=8) -> sống sót an toàn!
+            st_escape, evt_esc = adapter.apply_action(
+                st_after_msl,
+                ActionRequest(
+                    action_type=ActionType.MOVE,
+                    piece_id="r_air",
+                    to_pos=Position(x=8, y=5),
+                    state_version=st_after_msl.state_version,
+                ),
+            )
+            esc_air = next(p for p in st_escape.pieces if p.piece_id == "r_air")
+            self.assertTrue(esc_air.is_alive, f"[{adapter_name}] Bay rời khỏi vành đai lửa phải an toàn")
+            self.assertEqual(esc_air.position, Position(x=8, y=5))
+            self.assertEqual(st_escape.scores[Side.BLUE], 0)
+            self.assertNotEqual(evt_esc.event_type, EventType.AIR_SHOT_DOWN)
+
+            # 3) Lượt Đỏ: Đi Bộ binh (y=2, x=3) -> (y=3, x=3) để Máy bay ở lại trong vành đai lửa -> bị bắn hạ khi hết lượt!
+            st_stay, _ = adapter.apply_action(
+                st_after_msl,
+                ActionRequest(
+                    action_type=ActionType.MOVE,
+                    piece_id="r_inf",
+                    to_pos=Position(x=3, y=3),
+                    state_version=st_after_msl.state_version,
+                ),
+            )
+            stay_air = next(p for p in st_stay.pieces if p.piece_id == "r_air")
+            self.assertFalse(stay_air.is_alive, f"[{adapter_name}] Ở lại trong vành đai lửa sang lượt sau phải bị bắn hạ")
+            self.assertEqual(st_stay.scores[Side.BLUE], 40)
+
 
 if __name__ == "__main__":
     unittest.main()

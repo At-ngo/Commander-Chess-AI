@@ -60,13 +60,31 @@ REGISTERED_AGENTS: Dict[str, AgentDTO] = {
     ),
     "ALPHA_BETA_AGENT": AgentDTO(
         agent_id="ALPHA_BETA_AGENT",
-        name="ALPHA-BETA AGENT",
+        name="ALPHA-BETA AGENT (depth=2)",
         algorithm="ALPHA_BETA",
         version="1.0.0",
         description="Tìm kiếm đối kháng Alpha-Beta Pruning (depth=2, move ordering) kết hợp hàm đánh giá H6 tối ưu.",
         status="READY",
         supported_sides=[Side.RED, Side.BLUE],
-        config_schema={"depth": {"type": "integer", "default": 2}, "move_ordering": {"type": "boolean", "default": True}},
+        config_schema={
+            "depth": {"type": "integer", "default": 2},
+            "max_nodes": {"type": "integer", "default": 5000},
+            "move_ordering": {"type": "boolean", "default": True},
+        },
+    ),
+    "ALPHA_BETA_D3_AGENT": AgentDTO(
+        agent_id="ALPHA_BETA_D3_AGENT",
+        name="ALPHA-BETA AGENT (depth=3)",
+        algorithm="ALPHA_BETA",
+        version="1.0.0",
+        description="Tìm kiếm đối kháng Alpha-Beta Pruning (depth=3, move ordering) tìm kiếm sâu hơn kết hợp hàm đánh giá H6 tối ưu.",
+        status="READY",
+        supported_sides=[Side.RED, Side.BLUE],
+        config_schema={
+            "depth": {"type": "integer", "default": 3},
+            "max_nodes": {"type": "integer", "default": 10000},
+            "move_ordering": {"type": "boolean", "default": True},
+        },
     ),
     # Backwards-compatible aliases for legacy API clients and existing unit tests
     "random_agent": AgentDTO(

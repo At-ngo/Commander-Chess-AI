@@ -276,68 +276,103 @@ def delayed_solitary_hq_commander_id(pieces: List[PieceState], side: Side) -> Op
     return None
 
 
-def get_air_defense_zones(target_side: Side, pieces: List[PieceState]) -> Set[Tuple[int, int]]:
+def _get_unit_aa_zones(unit: PieceState) -> Set[Tuple[int, int]]:
+    zones: Set[Tuple[int, int]] = set()
+    x, y = unit.position.x, unit.position.y
+    if unit.type in (PieceType.ANTI_AIR, PieceType.NAVY):
+        max_straight = 2 if unit.is_hero else 1
+        for dx, dy in ORTHOGONAL:
+            for r in range(1, max_straight + 1):
+                nx, ny = x + dx * r, y + dy * r
+                if is_inside_board(nx, ny):
+                    zones.add((nx, ny))
+        if unit.is_hero:
+            for dx, dy in DIAGONAL:
+                nx, ny = x + dx, y + dy
+                if is_inside_board(nx, ny):
+                    zones.add((nx, ny))
+    elif unit.type == PieceType.MISSILE:
+        straight_range = 3 if unit.is_hero else 2
+        diag_range = 2 if unit.is_hero else 1
+        for dx, dy in ORTHOGONAL:
+            for r in range(1, straight_range + 1):
+                nx, ny = x + dx * r, y + dy * r
+                if is_inside_board(nx, ny):
+                    zones.add((nx, ny))
+        for dx, dy in DIAGONAL:
+            for r in range(1, diag_range + 1):
+                nx, ny = x + dx * r, y + dy * r
+                if is_inside_board(nx, ny):
+                    zones.add((nx, ny))
+        if unit.is_hero:
+            for dx, dy in KNIGHT_OFFSETS:
+                nx, ny = x + dx, y + dy
+                if is_inside_board(nx, ny):
+                    zones.add((nx, ny))
+    return zones
+
+
+def get_air_defense_zones(
+    target_side: Side,
+    pieces: List[PieceState],
+    exclude_piece_id: Optional[str] = None,
+    exclude_covering_pos: Optional[Tuple[int, int]] = None,
+) -> Set[Tuple[int, int]]:
     zones: Set[Tuple[int, int]] = set()
     aa_units = [
         p for p in pieces
         if p.is_alive and p.carried_by_id is None and p.side == target_side
         and p.type in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
+        and (exclude_piece_id is None or p.piece_id != exclude_piece_id)
     ]
 
     for unit in aa_units:
-        x, y = unit.position.x, unit.position.y
-
-        if unit.type in (PieceType.ANTI_AIR, PieceType.NAVY):
-            max_straight = 2 if unit.is_hero else 1
-            for dx, dy in ORTHOGONAL:
-                for r in range(1, max_straight + 1):
-                    nx, ny = x + dx * r, y + dy * r
-                    if is_inside_board(nx, ny):
-                        zones.add((nx, ny))
-            if unit.is_hero:
-                for dx, dy in DIAGONAL:
-                    nx, ny = x + dx, y + dy
-                    if is_inside_board(nx, ny):
-                        zones.add((nx, ny))
-
-        elif unit.type == PieceType.MISSILE:
-            straight_range = 3 if unit.is_hero else 2
-            diag_range = 2 if unit.is_hero else 1
-            for dx, dy in ORTHOGONAL:
-                for r in range(1, straight_range + 1):
-                    nx, ny = x + dx * r, y + dy * r
-                    if is_inside_board(nx, ny):
-                        zones.add((nx, ny))
-            for dx, dy in DIAGONAL:
-                for r in range(1, diag_range + 1):
-                    nx, ny = x + dx * r, y + dy * r
-                    if is_inside_board(nx, ny):
-                        zones.add((nx, ny))
-            if unit.is_hero:
-                for dx, dy in KNIGHT_OFFSETS:
-                    nx, ny = x + dx, y + dy
-                    if is_inside_board(nx, ny):
-                        zones.add((nx, ny))
+        unit_zones = _get_unit_aa_zones(unit)
+        if exclude_covering_pos is not None:
+            if (unit.position.x, unit.position.y) == exclude_covering_pos or exclude_covering_pos in unit_zones:
+                continue
+        zones.update(unit_zones)
 
     return zones
 
 
-def is_aircraft_flight_affected_by_aa(
+def get_transit_aa_units(
+    target_side: Side,
+    pieces: List[PieceState],
+    exclude_piece_id: Optional[str] = None,
+    exclude_covering_pos: Optional[Tuple[int, int]] = None,
+) -> List[PieceState]:
+    units: List[PieceState] = []
+    for p in pieces:
+        if (
+            not p.is_alive
+            or p.carried_by_id is not None
+            or p.side != target_side
+            or p.type not in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
+        ):
+            continue
+        if exclude_piece_id is not None and p.piece_id == exclude_piece_id:
+            continue
+        if exclude_covering_pos is not None:
+            if (p.position.x, p.position.y) == exclude_covering_pos or exclude_covering_pos in _get_unit_aa_zones(p):
+                continue
+        units.append(p)
+    return units
+
+
+def is_aircraft_transit_blocked_by_aa(
     from_pos: Position,
     to_pos: Position,
     enemy_aa_zones: Set[Tuple[int, int]],
     enemy_aa_units: Optional[List[PieceState]] = None,
 ) -> bool:
-    """Kiểm tra toàn bộ hành trình bay có chạm hoặc cắt qua vùng phòng không hay không."""
+    """Kiểm tra các giao điểm trung gian trên đường bay (không tính điểm đầu và đích) có chạm vùng phòng không hay không."""
     def is_aa_point(x: int, y: int) -> bool:
         if (x, y) in enemy_aa_zones:
             return True
         if enemy_aa_units:
             return any(u.is_alive and u.position.x == x and u.position.y == y for u in enemy_aa_units)
         return False
-
-    if is_aa_point(from_pos.x, from_pos.y) or is_aa_point(to_pos.x, to_pos.y):
-        return True
 
     step_x = 1 if to_pos.x > from_pos.x else (-1 if to_pos.x < from_pos.x else 0)
     step_y = 1 if to_pos.y > from_pos.y else (-1 if to_pos.y < from_pos.y else 0)
@@ -346,6 +381,73 @@ def is_aircraft_flight_affected_by_aa(
         if is_aa_point(from_pos.x + step_x * s, from_pos.y + step_y * s):
             return True
     return False
+
+
+def is_aircraft_escape_transit_blocked_by_aa(
+    from_pos: Position,
+    to_pos: Position,
+    enemy_side: Side,
+    pieces: List[PieceState],
+    *,
+    is_capture_like: bool = False,
+    exclude_piece_id: Optional[str] = None,
+) -> bool:
+    """Kiểm tra giao điểm trung gian trên đường bay của Máy bay có bị phòng không địch bắn hạ hay không.
+
+    - Bỏ qua đơn vị phòng không là mục tiêu bị tấn công trực tiếp hoặc đang phủ ô đích (1 đổi 1 tại đích).
+    - Nếu Máy bay xuất phát đã đứng sẵn trong vành đai lửa của một đơn vị phòng không (do đối phương áp sát lượt trước),
+      Máy bay được thoát ra ngoài vùng phủ của chính đơn vị đó miễn không bay xuyên qua tọa độ đứng của đơn vị đó.
+    """
+    start_tup = (from_pos.x, from_pos.y)
+    end_tup = (to_pos.x, to_pos.y)
+    step_x = 1 if to_pos.x > from_pos.x else (-1 if to_pos.x < from_pos.x else 0)
+    step_y = 1 if to_pos.y > from_pos.y else (-1 if to_pos.y < from_pos.y else 0)
+    total_steps = max(abs(to_pos.x - from_pos.x), abs(to_pos.y - from_pos.y))
+    if total_steps <= 1:
+        return False
+
+    inter_points = [(from_pos.x + step_x * s, from_pos.y + step_y * s) for s in range(1, total_steps)]
+    for u in pieces:
+        if (
+            not u.is_alive
+            or u.carried_by_id is not None
+            or u.side != enemy_side
+            or u.type not in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
+        ):
+            continue
+        if exclude_piece_id is not None and u.piece_id == exclude_piece_id:
+            continue
+        u_pos = (u.position.x, u.position.y)
+        u_zones = _get_unit_aa_zones(u)
+        if is_capture_like and (end_tup == u_pos or end_tup in u_zones):
+            continue
+        if start_tup == u_pos or start_tup in u_zones:
+            if any(pt == u_pos for pt in inter_points):
+                return True
+            continue
+        if any(pt == u_pos or pt in u_zones for pt in inter_points):
+            return True
+    return False
+
+
+def is_aircraft_flight_affected_by_aa(
+    from_pos: Position,
+    to_pos: Position,
+    enemy_aa_zones: Set[Tuple[int, int]],
+    enemy_aa_units: Optional[List[PieceState]] = None,
+) -> bool:
+    """Kiểm tra điểm đến hoặc hành trình bay có rơi vào vùng phòng không hay không (cho phép rời khỏi from_pos ra ô an toàn)."""
+    def is_aa_point(x: int, y: int) -> bool:
+        if (x, y) in enemy_aa_zones:
+            return True
+        if enemy_aa_units:
+            return any(u.is_alive and u.position.x == x and u.position.y == y for u in enemy_aa_units)
+        return False
+
+    if is_aa_point(to_pos.x, to_pos.y):
+        return True
+
+    return is_aircraft_transit_blocked_by_aa(from_pos, to_pos, enemy_aa_zones, enemy_aa_units)
 
 
 def _get_commander_facing_target(
@@ -530,7 +632,22 @@ def _piece_threatens_square(
         return dist <= (4 if p.is_hero else 3)
 
     if p.type == PieceType.AIRCRAFT:
-        return dist <= (5 if p.is_hero else 4)
+        if dist > (5 if p.is_hero else 4):
+            return False
+        if not p.is_hero:
+            defender_side = Side.BLUE if p.side == Side.RED else Side.RED
+            target_occ = piece_map.get((target_x, target_y))
+            exclude_id = target_occ.piece_id if (target_occ is not None and target_occ.side == defender_side) else None
+            if is_aircraft_escape_transit_blocked_by_aa(
+                Position(x=px, y=py),
+                Position(x=target_x, y=target_y),
+                defender_side,
+                pieces,
+                is_capture_like=True,
+                exclude_piece_id=exclude_id,
+            ):
+                return False
+        return True
 
     if p.type == PieceType.NAVY:
         if not can_navy_occupy_square(px, py):
@@ -540,18 +657,12 @@ def _piece_threatens_square(
             max_nav = 5 if p.is_hero else 4
             if dist > max_nav:
                 return False
-            for s in range(1, dist + 1):
+            # Không được bắn xuyên qua tàu chiến khác; được bắn tại chỗ vượt mũi đất/đất liền
+            for s in range(1, dist):
                 nx, ny = px + step_x * s, py + step_y * s
-                prev_x, prev_y = px + step_x * (s - 1), py + step_y * (s - 1)
-                if is_ford_square(nx, ny) or not can_navy_occupy_square(nx, ny):
+                occ = piece_map.get((nx, ny))
+                if occ is not None and occ.type == PieceType.NAVY:
                     return False
-                if is_navy_land_diagonal(prev_x, prev_y, nx, ny):
-                    return False
-                if s < dist:
-                    occ = piece_map.get((nx, ny))
-                    if occ is not None:
-                        if occ.type == PieceType.NAVY or occ.side != p.side:
-                            return False
             return True
         # Pháo hạm bắn vào đất liền / mục tiêu khác (tầm 3, Anh hùng 4), vượt đất liền/vật cản
         return dist <= (4 if p.is_hero else 3)
@@ -680,17 +791,27 @@ def simulate_action(action: LegalAction, pieces: List[PieceState]) -> List[Piece
         and p.type in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
     ]
     is_actor_aircraft = actor.type == PieceType.AIRCRAFT and not actor.is_hero
-    is_target_aa_unit = any(
+    is_capture_like = action.action_type in (ActionType.CAPTURE_REPLACE, ActionType.CAPTURE_STAND)
+    transit_in_aa = (
+        is_actor_aircraft
+        and action.action_type != ActionType.END_TURN
+        and is_aircraft_escape_transit_blocked_by_aa(
+            actor_origin,
+            action.to_pos,
+            enemy_side,
+            pieces,
+            is_capture_like=(is_capture_like and target is not None),
+            exclude_piece_id=(target.piece_id if (is_capture_like and target is not None) else None),
+        )
+    )
+    end_in_aa = (action.to_pos.x, action.to_pos.y) in enemy_aa_zones or any(
         u.position.x == action.to_pos.x and u.position.y == action.to_pos.y
         for u in enemy_aa_units
     )
     is_in_aa_zone = (
         is_actor_aircraft
         and action.action_type != ActionType.END_TURN
-        and (
-            is_target_aa_unit
-            or is_aircraft_flight_affected_by_aa(actor_origin, action.to_pos, enemy_aa_zones, enemy_aa_units)
-        )
+        and (transit_in_aa or end_in_aa)
     )
 
     actor_descendants = set(get_all_carried_piece_ids(actor.piece_id, pieces))
@@ -720,12 +841,14 @@ def simulate_action(action: LegalAction, pieces: List[PieceState]) -> List[Piece
                 new_pieces.append(p)
             continue
 
-        # Target destroyed / boarded
+        # Target destroyed / boarded (nếu Máy bay bị bắn hạ trên đường bay thì KHÔNG ăn được mục tiêu ở đích)
         if action.target_piece_id and p.piece_id == action.target_piece_id:
             if action.action_type == ActionType.BOARD:
                 new_pieces.append(p.model_copy(update={
                     "carrying_piece_ids": p.carrying_piece_ids + [action.piece_id]
                 }))
+            elif transit_in_aa:
+                new_pieces.append(p)
             else:
                 new_pieces.append(p.model_copy(update={"is_alive": False, "carried_by_id": None}))
             continue
@@ -734,6 +857,7 @@ def simulate_action(action: LegalAction, pieces: List[PieceState]) -> List[Piece
         if (
             action.target_piece_id
             and action.action_type != ActionType.BOARD
+            and not transit_in_aa
             and p.piece_id in target_descendants
         ):
             if target and target.type == PieceType.HEADQUARTERS:
@@ -956,11 +1080,13 @@ def select_agent_action_with_telemetry(
             )
         elif "ALPHA_BETA" in norm_id or "ALPHABETA" in norm_id:
             from agents import AlphaBetaAgent
+            ab_depth = 3 if ("D3" in norm_id or "DEPTH_3" in norm_id or "DEPTH3" in norm_id) else 2
+            ab_max_nodes = 10000 if ab_depth >= 3 else 5000
             agent = AlphaBetaAgent(
-                name="ALPHA-BETA AGENT",
+                name=f"ALPHA-BETA AGENT (depth={ab_depth})",
                 config={
-                    "depth": 2,
-                    "max_nodes": 5000,
+                    "depth": ab_depth,
+                    "max_nodes": ab_max_nodes,
                     "candidate_k": 20,
                     "move_ordering": True,
                     "time_budget_ms": time_budget_ms if time_budget_ms is not None else 60000,
@@ -1646,7 +1772,9 @@ class MockEngineAdapter(BaseEngineAdapter):
                         else:
                             if target.type == PieceType.NAVY:
                                 push_capture(nx, ny, target, ActionType.CAPTURE_REPLACE)
-                            elif step <= max_gun:
+                                shore_capture_coords.add((nx, ny))
+                                break
+                            if step <= max_gun:
                                 act_type = (
                                     ActionType.CAPTURE_STAND
                                     if is_hq_sheltering_commander(target, state.pieces)
@@ -1654,18 +1782,25 @@ class MockEngineAdapter(BaseEngineAdapter):
                                 )
                                 push_capture(nx, ny, target, act_type)
                                 shore_capture_coords.add((nx, ny))
-                            break
+                            continue  # Quân bộ địch trên bờ không cản hải lộ của Tàu chiến
 
-                    # Pha 2: Pháo hạm bắn đất liền / vượt vật cản tầm 3 (Anh hùng: 4)
-                    for step in range(1, max_gun + 1):
+                    # Pha 2: Hỏa lực hải quân bắn qua đất liền / ngầm đá tại chỗ (tên lửa hải đối hải tầm 4/AH 5; pháo hạm đất liền tầm 3/AH 4)
+                    blocked_by_navy = False
+                    for step in range(1, max_straight + 1):
                         nx, ny = x + dx * step, y + dy * step
                         if not is_inside_board(nx, ny):
                             break
-                        if (nx, ny) in shore_capture_coords:
-                            continue
                         target = piece_map.get((nx, ny))
-                        if target and target.side != active_side and target.type != PieceType.NAVY:
-                            push_capture(nx, ny, target, ActionType.CAPTURE_STAND)
+                        if not target:
+                            continue
+                        if (nx, ny) not in shore_capture_coords and target.side != active_side:
+                            if target.type == PieceType.NAVY:
+                                if not blocked_by_navy:
+                                    push_capture(nx, ny, target, ActionType.CAPTURE_STAND)
+                            elif step <= max_gun:
+                                push_capture(nx, ny, target, ActionType.CAPTURE_STAND)
+                        if target.type == PieceType.NAVY:
+                            blocked_by_navy = True
 
         valid_actions: List[LegalAction] = []
         for act in actions:
@@ -1693,6 +1828,58 @@ class MockEngineAdapter(BaseEngineAdapter):
             )
 
         return valid_actions
+
+    def _burn_deferred_aircraft(
+        self,
+        actor_side: Side,
+        pieces: List[PieceState],
+        new_scores: Dict[str, int],
+        score_delta: Dict[Side, int],
+        notation: str,
+    ) -> Tuple[List[PieceState], str, List[str]]:
+        enemy_side = Side.BLUE if actor_side == Side.RED else Side.RED
+        aa_zones = get_air_defense_zones(enemy_side, pieces)
+        aa_positions = aa_zones | {
+            (p.position.x, p.position.y)
+            for p in pieces
+            if p.is_alive and p.carried_by_id is None and p.side == enemy_side
+            and p.type in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
+        }
+        stranded = [
+            p for p in pieces
+            if p.is_alive
+            and p.side == actor_side
+            and p.type == PieceType.AIRCRAFT
+            and not p.is_hero
+            and p.carried_by_id is None
+            and (p.position.x, p.position.y) in aa_positions
+        ]
+        if not stranded:
+            return pieces, notation, []
+
+        kill_ids: set[str] = set()
+        burned_notes: List[str] = []
+        burned_ac_ids: List[str] = []
+        for ac in stranded:
+            burned_ac_ids.append(ac.piece_id)
+            kill_ids.add(ac.piece_id)
+            kill_ids.update(get_all_carried_piece_ids(ac.piece_id, pieces))
+            burned_notes.append(f"K [{ac.position.y} ; {ac.position.x}] @\"")
+
+        updated: List[PieceState] = []
+        for p in pieces:
+            if p.piece_id in kill_ids and p.is_alive:
+                pts = PIECE_SCORES.get(p.type, 10) + (10 if p.is_hero else 0)
+                if p.type == PieceType.COMMANDER:
+                    pts += 50
+                score_delta[enemy_side] += pts
+                new_scores[enemy_side.value] = new_scores.get(enemy_side.value, 0) + pts
+                updated.append(p.model_copy(update={"is_alive": False, "carried_by_id": None, "carrying_piece_ids": []}))
+            else:
+                updated.append(p)
+        updated = _apply_hero_promotions(updated)
+        next_notation = f"{notation} ; {' ; '.join(burned_notes)}" if burned_notes else notation
+        return updated, next_notation, burned_ac_ids
 
     def _finalize_handoff_outcome(
         self,
@@ -1766,17 +1953,20 @@ class MockEngineAdapter(BaseEngineAdapter):
             next_side = Side.BLUE if actor_side == Side.RED else Side.RED
             score_delta = {Side.RED: 0, Side.BLUE: 0}
             new_scores = {"RED": state.scores["RED"], "BLUE": state.scores["BLUE"]}
+            new_pieces_after_burn, burned_notation, _ = self._burn_deferred_aircraft(
+                actor_side, state.pieces, new_scores, score_delta, "CONFIRM_DEPLOYMENT"
+            )
             event = GameEvent(
                 event_id=f"evt_{int(time.time() * 1000)}",
                 event_type=EventType.PIECE_MOVED,
                 actor_id="COMPOUND",
                 target_id=None,
-                notation="CONFIRM_DEPLOYMENT",
+                notation=burned_notation,
                 score_delta=score_delta,
                 details={"action_type": ActionType.END_TURN.value},
             )
             game_over, result, _, resolved_side, turn_inc, new_status = self._finalize_handoff_outcome(
-                state, actor_side, state.pieces, new_scores, score_delta, "CONFIRM_DEPLOYMENT", event, "COMPOUND"
+                state, actor_side, new_pieces_after_burn, new_scores, score_delta, burned_notation, event, "COMPOUND"
             )
             next_state = GameState(
                 game_id=state.game_id,
@@ -1789,7 +1979,7 @@ class MockEngineAdapter(BaseEngineAdapter):
                 state_version=state.state_version + 1,
                 scores=new_scores,
                 remaining_time_ms=state.remaining_time_ms,
-                pieces=state.pieces,
+                pieces=new_pieces_after_burn,
                 legal_actions=[],
                 can_end_turn=False,
                 compound_origin=None,
@@ -1797,6 +1987,9 @@ class MockEngineAdapter(BaseEngineAdapter):
                 compound_moved_piece_ids=[],
                 last_event=event,
                 result=result,
+                red_agent_id=state.red_agent_id,
+                blue_agent_id=state.blue_agent_id,
+                player_side=state.player_side,
             )
             next_state.legal_actions = self.get_legal_actions(next_state)
             return next_state, event
@@ -1820,19 +2013,25 @@ class MockEngineAdapter(BaseEngineAdapter):
             if p.is_alive and p.carried_by_id is None and p.side == enemy_side
             and p.type in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
         ]
+        target = next((p for p in state.pieces if p.piece_id == request.target_piece_id and p.is_alive), None) if request.target_piece_id else None
         is_actor_aircraft = actor.type == PieceType.AIRCRAFT and not actor.is_hero
-        is_target_aa_unit = any(
+        is_capture_like = request.action_type in (ActionType.CAPTURE_REPLACE, ActionType.CAPTURE_STAND)
+        transit_in_aa = (
+            is_actor_aircraft
+            and is_aircraft_escape_transit_blocked_by_aa(
+                actor_origin,
+                request.to_pos,
+                enemy_side,
+                state.pieces,
+                is_capture_like=(is_capture_like and target is not None),
+                exclude_piece_id=(target.piece_id if (is_capture_like and target is not None) else None),
+            )
+        )
+        end_in_aa = (request.to_pos.x, request.to_pos.y) in enemy_aa_zones or any(
             u.position.x == request.to_pos.x and u.position.y == request.to_pos.y
             for u in enemy_aa_units
         )
-        is_in_aa_zone = (
-            is_actor_aircraft
-            and (
-                is_target_aa_unit
-                or is_aircraft_flight_affected_by_aa(actor_origin, request.to_pos, enemy_aa_zones, enemy_aa_units)
-            )
-        )
-        target = next((p for p in state.pieces if p.piece_id == request.target_piece_id and p.is_alive), None) if request.target_piece_id else None
+        is_in_aa_zone = is_actor_aircraft and (transit_in_aa or end_in_aa)
         is_carrier_pickup = (
             request.action_type == ActionType.BOARD
             and target is not None
@@ -1877,13 +2076,16 @@ class MockEngineAdapter(BaseEngineAdapter):
                 continue
 
             if request.target_piece_id and p.piece_id == request.target_piece_id:
-                p_dead = p.model_copy(update={"is_alive": False, "carried_by_id": None})
-                captured_piece = p_dead
-                score_delta[actor.side] += PIECE_SCORES.get(p.type, 10) + (10 if p.is_hero else 0)
-                new_pieces.append(p_dead)
+                if transit_in_aa:
+                    new_pieces.append(p)
+                else:
+                    p_dead = p.model_copy(update={"is_alive": False, "carried_by_id": None})
+                    captured_piece = p_dead
+                    score_delta[actor.side] += PIECE_SCORES.get(p.type, 10) + (10 if p.is_hero else 0)
+                    new_pieces.append(p_dead)
                 continue
 
-            if request.target_piece_id and p.piece_id in target_descendants:
+            if request.target_piece_id and not transit_in_aa and p.piece_id in target_descendants:
                 if target and target.type == PieceType.HEADQUARTERS:
                     if p.carried_by_id == target.piece_id:
                         new_pieces.append(p.model_copy(update={"carried_by_id": None, "is_alive": True, "position": target.position}))
@@ -1970,7 +2172,7 @@ class MockEngineAdapter(BaseEngineAdapter):
         to_not = f"[{request.to_pos.y} ; {request.to_pos.x}]"
 
         if is_in_aa_zone:
-            if captured_piece or request.target_piece_id:
+            if not transit_in_aa and (captured_piece or request.target_piece_id):
                 target_sym = PIECE_NOTATION_SYMBOL.get(captured_piece.type, "B") if captured_piece else "B"
                 notation = f"{actor_sym} {from_not} >< {target_sym} {to_not}"
                 evt_type = EventType.AIR_EXCHANGE
@@ -2103,6 +2305,14 @@ class MockEngineAdapter(BaseEngineAdapter):
             new_status = GameStatus.GAME_OVER if game_over else GameStatus.IN_PROGRESS
 
             if not game_over:
+                new_pieces, notation, _ = self._burn_deferred_aircraft(
+                    actor.side, new_pieces, new_scores, score_delta, notation
+                )
+                event.notation = notation
+                if had_own_cmd and not any(
+                    p.is_alive and p.side == actor.side and p.type == PieceType.COMMANDER for p in new_pieces
+                ):
+                    raise ValueError("Hành động khiến Tư lệnh trong máy bay bị phòng không bắn hạ cuối lượt.")
                 game_over, result, notation, resolved_side, turn_inc, new_status = self._finalize_handoff_outcome(
                     state, actor.side, new_pieces, new_scores, score_delta, notation, event, actor.piece_id
                 )
@@ -2127,6 +2337,9 @@ class MockEngineAdapter(BaseEngineAdapter):
             compound_moved_piece_ids=compound_moved_ids,
             last_event=event,
             result=result,
+            red_agent_id=state.red_agent_id,
+            blue_agent_id=state.blue_agent_id,
+            player_side=state.player_side,
         )
         next_state.legal_actions = self.get_legal_actions(next_state)
         return next_state, event
@@ -2455,6 +2668,9 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                     compound_moved_piece_ids=[],
                     last_event=event,
                     result=result_dto,
+                    red_agent_id=state.red_agent_id,
+                    blue_agent_id=state.blue_agent_id,
+                    player_side=state.player_side,
                 )
                 next_state.legal_actions = self.get_legal_actions(next_state)
                 return next_state, event
@@ -2585,7 +2801,13 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
             }
 
             has_air_exchange = any(e.event_type == PkgEventType.AIR_EXCHANGE for e in res.events)
-            has_air_shot_down = any(e.event_type == PkgEventType.AIR_SHOT_DOWN for e in res.events)
+            actor_shot_down_evt = next(
+                (e for e in res.events if e.event_type == PkgEventType.AIR_SHOT_DOWN and e.piece_id == actor.piece_id),
+                None,
+            )
+            deferred_shot_down_evts = [
+                e for e in res.events if e.event_type == PkgEventType.AIR_SHOT_DOWN and e.piece_id != actor.piece_id
+            ]
             enemy_side_actor = Side.BLUE if actor.side == Side.RED else Side.RED
 
             enemy_cmd = next(
@@ -2611,7 +2833,7 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 notation = f"{actor_sym} {from_not} >< {target_sym} {to_not}"
                 evt_type = EventType.AIR_EXCHANGE
                 event_target_id = request.target_piece_id
-            elif has_air_shot_down:
+            elif actor_shot_down_evt is not None:
                 notation = f"{actor_sym} {from_not} @\" {to_not}"
                 evt_type = EventType.AIR_SHOT_DOWN
                 event_target_id = actor.piece_id
@@ -2630,6 +2852,15 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 notation = f"{actor_sym} {from_not} _ {to_not}"
                 evt_type = EventType.PIECE_MOVED
                 event_target_id = None
+
+            if deferred_shot_down_evts:
+                burned_notes = []
+                for de in deferred_shot_down_evts:
+                    old_ac = next((p for p in state.pieces if p.piece_id == de.piece_id), None)
+                    if old_ac is not None:
+                        burned_notes.append(f"K [{old_ac.position.y} ; {old_ac.position.x}] @\"")
+                if burned_notes:
+                    notation = f"{notation} ; {' ; '.join(burned_notes)}"
 
             if actor_checked_commander:
                 if ">" not in notation:
@@ -2732,6 +2963,9 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 compound_moved_piece_ids=compound_moved_ids,
                 last_event=event,
                 result=result,
+                red_agent_id=state.red_agent_id,
+                blue_agent_id=state.blue_agent_id,
+                player_side=state.player_side,
             )
             next_state.legal_actions = self.get_legal_actions(next_state)
             return next_state, event
