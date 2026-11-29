@@ -244,85 +244,104 @@ export function delayedSolitaryHqCommanderId(
 }
 
 /**
- * Tính toán toàn bộ các giao điểm thuộc Vành đai lửa phòng không của một phe (RULE-AA-001, RULE-HERO-003, Q6)
+ * Tính toán bản đồ các giao điểm thuộc Vành đai lửa phòng không của một quân phòng không.
  */
-export function getAirDefenseZones(targetSide: 'RED' | 'BLUE', allPieces: PieceState[]): { x: number; y: number }[] {
-  const aaUnits = allPieces.filter(
-    (p) =>
-      p.is_alive &&
-      !p.carried_by_id &&
-      p.side === targetSide &&
-      (p.type === 'ANTI_AIR' || p.type === 'MISSILE' || p.type === 'NAVY')
-  );
+function getUnitAaDangerZoneMap(unit: PieceState): Map<string, { x: number; y: number }> {
+  const zoneMap = new Map<string, { x: number; y: number }>();
+  const { x, y } = unit.position;
 
+  // 1. Cao xạ & Hải quân (Cao xạ hạm): Ngang/dọc 1 đoạn (Anh hùng: ngang/dọc 2 đoạn, chéo 1 đoạn)
+  if (unit.type === 'ANTI_AIR' || unit.type === 'NAVY') {
+    const maxStraight = unit.is_hero ? 2 : 1;
+    for (const [dx, dy] of ORTHOGONAL) {
+      for (let r = 1; r <= maxStraight; r++) {
+        const nx = x + dx * r;
+        const ny = y + dy * r;
+        if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
+      }
+    }
+    if (unit.is_hero) {
+      for (const [dx, dy] of DIAGONAL) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
+      }
+    }
+  }
+
+  // 2. Tên lửa: Ngang/dọc 2 đoạn, chéo 1 đoạn (Anh hùng: ngang/dọc 3, chéo 2 + 8 điểm kỵ mã Q6)
+  if (unit.type === 'MISSILE') {
+    const straightRange = unit.is_hero ? 3 : 2;
+    const diagRange = unit.is_hero ? 2 : 1;
+    for (const [dx, dy] of ORTHOGONAL) {
+      for (let r = 1; r <= straightRange; r++) {
+        const nx = x + dx * r;
+        const ny = y + dy * r;
+        if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
+      }
+    }
+    for (const [dx, dy] of DIAGONAL) {
+      for (let r = 1; r <= diagRange; r++) {
+        const nx = x + dx * r;
+        const ny = y + dy * r;
+        if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
+      }
+    }
+    if (unit.is_hero) {
+      for (const [dx, dy] of KNIGHT_OFFSETS) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
+      }
+    }
+  }
+
+  return zoneMap;
+}
+
+/**
+ * Lọc các quân phòng không hợp lệ cho kiểm tra bắn hạ trên đường bay (DEC-024):
+ * bỏ qua quân bị tấn công trực tiếp (excludePieceId) và quân mà vành đai lửa của nó
+ * đã bao phủ ô đích (excludeCoveringPos — giao chiến trực tiếp trong vành đai lửa là 1 đổi 1).
+ */
+function getTransitAaUnits(
+  targetSide: 'RED' | 'BLUE',
+  allPieces: PieceState[],
+  excludePieceId?: string | null,
+  excludeCoveringPos?: Position | null
+): PieceState[] {
+  const coveringKey = excludeCoveringPos ? `${excludeCoveringPos.x},${excludeCoveringPos.y}` : null;
+  return allPieces.filter((p) => {
+    if (
+      !p.is_alive ||
+      p.carried_by_id ||
+      p.side !== targetSide ||
+      (p.type !== 'ANTI_AIR' && p.type !== 'MISSILE' && p.type !== 'NAVY')
+    ) {
+      return false;
+    }
+    if (excludePieceId && p.piece_id === excludePieceId) return false;
+    if (coveringKey && getUnitAaDangerZoneMap(p).has(coveringKey)) return false;
+    return true;
+  });
+}
+
+/**
+ * Tính toán toàn bộ các giao điểm thuộc Vành đai lửa phòng không của một phe (RULE-AA-001, RULE-HERO-003, Q6).
+ * Khi truyền excludePieceId / excludeCoveringPos (kiểm tra đường bay DEC-024), chỉ tính các quân phòng không ngoài vùng đích.
+ */
+export function getAirDefenseZones(
+  targetSide: 'RED' | 'BLUE',
+  allPieces: PieceState[],
+  excludePieceId?: string | null,
+  excludeCoveringPos?: Position | null
+): { x: number; y: number }[] {
+  const aaUnits = getTransitAaUnits(targetSide, allPieces, excludePieceId, excludeCoveringPos);
   const zoneMap = new Map<string, { x: number; y: number }>();
 
   for (const unit of aaUnits) {
-    const { x, y } = unit.position;
-
-    // 1. Cao xạ: Ngang/dọc 1 đoạn (Anh hùng: ngang/dọc 2 đoạn, chéo 1 đoạn)
-    if (unit.type === 'ANTI_AIR') {
-      const maxStraight = unit.is_hero ? 2 : 1;
-      for (const [dx, dy] of ORTHOGONAL) {
-        for (let r = 1; r <= maxStraight; r++) {
-          const nx = x + dx * r;
-          const ny = y + dy * r;
-          if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
-        }
-      }
-      if (unit.is_hero) {
-        for (const [dx, dy] of DIAGONAL) {
-          const nx = x + dx;
-          const ny = y + dy;
-          if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
-        }
-      }
-    }
-
-    // 2. Hải quân (Cao xạ hạm): Ngang/dọc 1 đoạn (Anh hùng: ngang/dọc 2 đoạn, chéo 1 đoạn)
-    if (unit.type === 'NAVY') {
-      const maxStraight = unit.is_hero ? 2 : 1;
-      for (const [dx, dy] of ORTHOGONAL) {
-        for (let r = 1; r <= maxStraight; r++) {
-          const nx = x + dx * r;
-          const ny = y + dy * r;
-          if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
-        }
-      }
-      if (unit.is_hero) {
-        for (const [dx, dy] of DIAGONAL) {
-          const nx = x + dx;
-          const ny = y + dy;
-          if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
-        }
-      }
-    }
-
-    // 3. Tên lửa: Ngang/dọc 2 đoạn, chéo 1 đoạn (Anh hùng: ngang/dọc 3, chéo 2 + 8 điểm kỵ mã Q6)
-    if (unit.type === 'MISSILE') {
-      const straightRange = unit.is_hero ? 3 : 2;
-      const diagRange = unit.is_hero ? 2 : 1;
-      for (const [dx, dy] of ORTHOGONAL) {
-        for (let r = 1; r <= straightRange; r++) {
-          const nx = x + dx * r;
-          const ny = y + dy * r;
-          if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
-        }
-      }
-      for (const [dx, dy] of DIAGONAL) {
-        for (let r = 1; r <= diagRange; r++) {
-          const nx = x + dx * r;
-          const ny = y + dy * r;
-          if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
-        }
-      }
-      if (unit.is_hero) {
-        for (const [dx, dy] of KNIGHT_OFFSETS) {
-          const nx = x + dx;
-          const ny = y + dy;
-          if (isInsideBoard(nx, ny)) zoneMap.set(`${nx},${ny}`, { x: nx, y: ny });
-        }
-      }
+    for (const [k, pos] of getUnitAaDangerZoneMap(unit)) {
+      zoneMap.set(k, pos);
     }
   }
 
@@ -333,6 +352,94 @@ export function getAirDefenseZones(targetSide: 'RED' | 'BLUE', allPieces: PieceS
  * Kiểm tra xem toàn bộ hành trình bay (từ fromPos đến toPos) có cắt qua hoặc nằm trong
  * vành đai lửa phòng không hay không (AIR-01, Q11).
  */
+export function isAircraftTransitInterceptedByAa(
+  fromPos: Position,
+  toPos: Position,
+  enemyAaZones: { x: number; y: number }[],
+  enemyAaUnits?: PieceState[]
+): boolean {
+  const isAaPoint = (x: number, y: number) => {
+    if (enemyAaZones.some((z) => z.x === x && z.y === y)) return true;
+    if (
+      enemyAaUnits &&
+      enemyAaUnits.some(
+        (u) => u.is_alive && u.position.x === x && u.position.y === y
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const stepX = Math.sign(toPos.x - fromPos.x);
+  const stepY = Math.sign(toPos.y - fromPos.y);
+  const totalSteps = Math.max(Math.abs(toPos.x - fromPos.x), Math.abs(toPos.y - fromPos.y));
+  for (let s = 1; s < totalSteps; s++) {
+    const interX = fromPos.x + stepX * s;
+    const interY = fromPos.y + stepY * s;
+    if (isAaPoint(interX, interY)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Kiểm tra xem hành trình bay (chỉ tính điểm trung gian) của Máy bay thường có bị phòng không địch bắn hạ hay không.
+ * - Bỏ qua đơn vị phòng không là mục tiêu tấn công hoặc phủ chính ô đích (1 đổi 1).
+ * - Nếu Máy bay xuất phát đã đứng sẵn trong vành đai lửa của một đơn vị phòng không (do đối phương áp sát lượt trước),
+ *   chỉ chặn đường bay nếu máy bay bay xuyên trực tiếp qua vị trí đứng của chính đơn vị phòng không đó.
+ */
+export function isAircraftEscapeTransitInterceptedByAa(
+  fromPos: Position,
+  toPos: Position,
+  enemySide: 'RED' | 'BLUE',
+  allPieces: PieceState[],
+  isCaptureLike: boolean = false,
+  excludePieceId?: string | null
+): boolean {
+  const stepX = Math.sign(toPos.x - fromPos.x);
+  const stepY = Math.sign(toPos.y - fromPos.y);
+  const totalSteps = Math.max(Math.abs(toPos.x - fromPos.x), Math.abs(toPos.y - fromPos.y));
+  if (totalSteps <= 1) return false;
+
+  const interPoints: { x: number; y: number }[] = [];
+  for (let s = 1; s < totalSteps; s++) {
+    interPoints.push({ x: fromPos.x + stepX * s, y: fromPos.y + stepY * s });
+  }
+
+  const startKey = `${fromPos.x},${fromPos.y}`;
+  const endKey = `${toPos.x},${toPos.y}`;
+  for (const unit of allPieces) {
+    if (
+      !unit.is_alive ||
+      unit.carried_by_id ||
+      unit.side !== enemySide ||
+      (unit.type !== 'ANTI_AIR' && unit.type !== 'MISSILE' && unit.type !== 'NAVY')
+    ) {
+      continue;
+    }
+    if (excludePieceId && unit.piece_id === excludePieceId) continue;
+    const uKey = `${unit.position.x},${unit.position.y}`;
+    const uMap = getUnitAaDangerZoneMap(unit);
+    if (isCaptureLike && (endKey === uKey || uMap.has(endKey))) continue;
+    if (startKey === uKey || uMap.has(startKey)) {
+      if (interPoints.some((pt) => pt.x === unit.position.x && pt.y === unit.position.y)) {
+        return true;
+      }
+      continue;
+    }
+    if (
+      interPoints.some(
+        (pt) => (pt.x === unit.position.x && pt.y === unit.position.y) || uMap.has(`${pt.x},${pt.y}`)
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isAircraftFlightAffectedByAa(
   fromPos: Position,
   toPos: Position,
@@ -352,22 +459,46 @@ export function isAircraftFlightAffectedByAa(
     return false;
   };
 
-  // 1. Nếu điểm xuất phát hoặc điểm đến nằm trong vành đai lửa / trên đầu đơn vị phòng không
-  if (isAaPoint(fromPos.x, fromPos.y)) return true;
+  // Điểm đến nằm trong vành đai lửa / trên đầu đơn vị phòng không (cho phép rời khỏi fromPos ra ô an toàn)
   if (isAaPoint(toPos.x, toPos.y)) return true;
 
-  // 2. Kiểm tra các giao điểm trung gian trên đường bay
-  const stepX = Math.sign(toPos.x - fromPos.x);
-  const stepY = Math.sign(toPos.y - fromPos.y);
-  const totalSteps = Math.max(Math.abs(toPos.x - fromPos.x), Math.abs(toPos.y - fromPos.y));
-  for (let s = 1; s < totalSteps; s++) {
-    const interX = fromPos.x + stepX * s;
-    const interY = fromPos.y + stepY * s;
-    if (isAaPoint(interX, interY)) {
-      return true;
-    }
+  // Kiểm tra các giao điểm trung gian trên đường bay
+  return isAircraftTransitInterceptedByAa(fromPos, toPos, enemyAaZones, enemyAaUnits);
+}
+
+function evaluateAircraftAaOutcome(
+  actor: PieceState,
+  actorOrigin: Position,
+  toPos: Position,
+  actionType: ActionType,
+  target: PieceState | undefined,
+  pieces: PieceState[]
+): { transitInAa: boolean; isInAaZone: boolean } {
+  if (actor.type !== 'AIRCRAFT' || actor.is_hero || actionType === 'END_TURN') {
+    return { transitInAa: false, isInAaZone: false };
   }
-  return false;
+  const enemySide = actor.side === 'RED' ? 'BLUE' : 'RED';
+  const enemyAaZone = getAirDefenseZones(enemySide, pieces);
+  const enemyAaUnits = pieces.filter(
+    (p) =>
+      p.is_alive &&
+      !p.carried_by_id &&
+      p.side === enemySide &&
+      (p.type === 'ANTI_AIR' || p.type === 'MISSILE' || p.type === 'NAVY')
+  );
+  const isCaptureLike = actionType === 'CAPTURE_REPLACE' || actionType === 'CAPTURE_STAND';
+  const transitInAa = isAircraftEscapeTransitInterceptedByAa(
+    actorOrigin,
+    toPos,
+    enemySide,
+    pieces,
+    isCaptureLike && target != null,
+    isCaptureLike && target != null ? target.piece_id : null
+  );
+  const endInAa =
+    enemyAaZone.some((z) => z.x === toPos.x && z.y === toPos.y) ||
+    enemyAaUnits.some((u) => u.position.x === toPos.x && u.position.y === toPos.y);
+  return { transitInAa, isInAaZone: transitInAa || endInAa };
 }
 
 function getCommanderFacingTarget(
@@ -561,7 +692,25 @@ function pieceThreatensSquare(
     return dist <= (p.is_hero ? 4 : 3);
   }
   if (p.type === 'AIRCRAFT') {
-    return dist <= (p.is_hero ? 5 : 4);
+    if (dist > (p.is_hero ? 5 : 4)) return false;
+    if (!p.is_hero) {
+      const defenderSide = p.side === 'RED' ? 'BLUE' : 'RED';
+      const targetOcc = pieceMap.get(`${targetX},${targetY}`);
+      const excludeId = targetOcc && targetOcc.side === defenderSide ? targetOcc.piece_id : null;
+      if (
+        isAircraftEscapeTransitInterceptedByAa(
+          { x: px, y: py },
+          { x: targetX, y: targetY },
+          defenderSide,
+          pieces,
+          true,
+          excludeId
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
   if (p.type === 'NAVY') {
     if (!canNavyOccupySquare(px, py)) return false;
@@ -569,17 +718,12 @@ function pieceThreatensSquare(
     if (targetOcc && targetOcc.type === 'NAVY') {
       const maxNav = p.is_hero ? 5 : 4;
       if (dist > maxNav) return false;
-      for (let s = 1; s <= dist; s++) {
+      // Không được bắn xuyên tàu chiến khác; được bắn tại chỗ vượt mũi đất/đất liền
+      for (let s = 1; s < dist; s++) {
         const nx = px + stepX * s;
         const ny = py + stepY * s;
-        const prevX = px + stepX * (s - 1);
-        const prevY = py + stepY * (s - 1);
-        if (isFordSquare(nx, ny) || !canNavyOccupySquare(nx, ny)) return false;
-        if (isNavyLandDiagonal(prevX, prevY, nx, ny)) return false;
-        if (s < dist) {
-          const occ = pieceMap.get(`${nx},${ny}`);
-          if (occ && (occ.type === 'NAVY' || occ.side !== p.side)) return false;
-        }
+        const occ = pieceMap.get(`${nx},${ny}`);
+        if (occ && occ.type === 'NAVY') return false;
       }
       return true;
     }
@@ -779,22 +923,14 @@ export function simulateAction(action: LegalAction, pieces: PieceState[]): Piece
     canBoardCarrier(target, actor, pieces);
 
   const actorOrigin = getRootCarrier(actor, pieces).position;
-  const enemySide = actor.side === 'RED' ? 'BLUE' : 'RED';
-  const enemyAaZone = getAirDefenseZones(enemySide, pieces);
-  const enemyAaUnits = pieces.filter(
-    (p) =>
-      p.is_alive &&
-      !p.carried_by_id &&
-      p.side === enemySide &&
-      (p.type === 'ANTI_AIR' || p.type === 'MISSILE' || p.type === 'NAVY')
+  const { transitInAa, isInAaZone } = evaluateAircraftAaOutcome(
+    actor,
+    actorOrigin,
+    action.to_pos,
+    action.action_type,
+    target,
+    pieces
   );
-  const isActorAircraft = actor.type === 'AIRCRAFT' && !actor.is_hero;
-  const isTargetAaUnit = enemyAaUnits.some(
-    (u) => u.position.x === action.to_pos.x && u.position.y === action.to_pos.y
-  );
-  const isInAaZone =
-    isActorAircraft &&
-    (isTargetAaUnit || isAircraftFlightAffectedByAa(actorOrigin, action.to_pos, enemyAaZone, enemyAaUnits));
 
   const actorDescendants = new Set(getAllCarriedPieceIds(actor.piece_id, pieces));
   const targetDescendants = new Set(target ? getAllCarriedPieceIds(target.piece_id, pieces) : []);
@@ -830,12 +966,14 @@ export function simulateAction(action: LegalAction, pieces: PieceState[]): Piece
           carrying_piece_ids: cur.includes(action.piece_id) ? cur : [...cur, action.piece_id],
         };
       }
+      if (transitInAa) return p;
       return { ...p, is_alive: false, carried_by_id: null };
     }
 
     if (
       action.target_piece_id &&
       action.action_type !== 'BOARD' &&
+      !transitInAa &&
       targetDescendants.has(p.piece_id)
     ) {
       if (target && target.type === 'HEADQUARTERS') {
@@ -1374,7 +1512,6 @@ export function getMockLegalActions(
     const maxRange = selectedPiece.is_hero ? 5 : 4;
     const fromInAa = isEnemyAaSquare(x, y) && !selectedPiece.is_hero;
     for (const [dx, dy] of ALL_8) {
-      let pathCrossedAa = fromInAa;
       for (let step = 1; step <= maxRange; step++) {
         const nx = x + dx * step;
         const ny = y + dy * step;
@@ -1382,11 +1519,27 @@ export function getMockLegalActions(
 
         const occ = getPieceAt(nx, ny);
         const squareInAa = isEnemyAaSquare(nx, ny) && !selectedPiece.is_hero;
-        if (squareInAa) {
-          pathCrossedAa = true;
-        }
-        const inAa = pathCrossedAa;
-        const aaWarn = inAa ? ' ⚠️ (1 đổi 1 phòng không: bị tiêu diệt cùng mục tiêu)' : '';
+        const isEnemyCapture = Boolean(occ && occ.side !== side);
+        const hitTransitAa =
+          !selectedPiece.is_hero &&
+          isAircraftEscapeTransitInterceptedByAa(
+            { x, y },
+            { x: nx, y: ny },
+            enemySide,
+            allPieces,
+            isEnemyCapture,
+            isEnemyCapture && occ ? occ.piece_id : null
+          );
+        const inAa = hitTransitAa || squareInAa;
+        const aaWarn = hitTransitAa
+          ? ' ⚠️ (Bị phòng không bắn hạ trên đường bay — không ăn được mục tiêu!)'
+          : inAa
+          ? ' ⚠️ (1 đổi 1 phòng không: bị tiêu diệt cùng mục tiêu)'
+          : '';
+        const aaStandDeferredWarn =
+          !aaWarn && fromInAa
+            ? ' ⚠️ (Ném bom tại chỗ giữ nguyên vị trí trong vùng phòng không — sẽ bị bắn hạ cuối lượt!)'
+            : aaWarn;
         const aaMoveWarn = inAa ? ' ⚠️ (Bị phòng không bắn hạ ngay lập tức nếu bay vào/xuyên qua đây!)' : '';
 
         if (!occ) {
@@ -1410,13 +1563,13 @@ export function getMockLegalActions(
               ny,
               occ,
               'CAPTURE_STAND',
-              `${isSeaSquare(nx) ? ' 💣 (ném bom tàu biển tại chỗ)' : ' 💣 (ném bom tại chỗ)'}${aaWarn}`
+              `${isSeaSquare(nx) ? ' 💣 (ném bom tàu biển tại chỗ)' : ' 💣 (ném bom tại chỗ)'}${aaStandDeferredWarn}`
             );
           } else {
             if (occ.type === 'AIRCRAFT') {
               pushCapture(nx, ny, occ, 'CAPTURE_REPLACE', ` (không chiến bắt buộc thế chỗ)${aaWarn}`);
             } else {
-              pushCapture(nx, ny, occ, 'CAPTURE_STAND', ` 💣 (ném bom tại chỗ)${aaWarn}`);
+              pushCapture(nx, ny, occ, 'CAPTURE_STAND', ` 💣 (ném bom tại chỗ)${aaStandDeferredWarn}`);
               pushCapture(nx, ny, occ, 'CAPTURE_REPLACE', ` 🎯 (oanh tạc thế chỗ)${aaWarn}`);
             }
           }
@@ -1518,8 +1671,11 @@ export function getMockLegalActions(
           continue; // Đi vượt quân đất liền cùng phe ở bờ biển/bờ sông!
         } else {
           if (occ.type === 'NAVY') {
-            pushCapture(nx, ny, occ, 'CAPTURE_REPLACE', ' (hải chiến bắt buộc thế chỗ)');
-          } else if (step <= maxGun) {
+            pushCapture(nx, ny, occ, 'CAPTURE_REPLACE', ' (hải chiến thế chỗ)');
+            shoreCaptureCoords.add(`${nx},${ny}`);
+            break; // Bị tàu chiến địch ở hải lộ cản lại
+          }
+          if (step <= maxGun) {
             if (isHqShelteringCommander(occ, allPieces)) {
               pushCapture(nx, ny, occ, 'CAPTURE_STAND', ' (pháo hạm bắn đất liền tại chỗ)');
             } else {
@@ -1527,19 +1683,29 @@ export function getMockLegalActions(
             }
             shoreCaptureCoords.add(`${nx},${ny}`);
           }
-          break; // Bị tàu/quân địch ở hải lộ cản lại
+          continue; // Quân bộ địch trên bờ không cản hải lộ của Tàu chiến
         }
       }
 
-      // Pha 2: Pháo hạm bắn vào đất liền / mục tiêu khác (tầm 3, Anh hùng: 4) xuyên vật cản/đất liền
-      for (let step = 1; step <= maxGun; step++) {
+      // Pha 2: Hỏa lực hải quân bắn qua đất liền / ngầm đá tại chỗ (tên lửa hải đối hải tầm 4/AH 5; pháo hạm đất liền tầm 3/AH 4)
+      let blockedByNavy = false;
+      for (let step = 1; step <= maxStraight; step++) {
         const nx = x + dx * step;
         const ny = y + dy * step;
         if (!isInsideBoard(nx, ny)) break;
-        if (shoreCaptureCoords.has(`${nx},${ny}`)) continue;
         const occ = getPieceAt(nx, ny);
-        if (occ && occ.side !== side && occ.type !== 'NAVY') {
-          pushCapture(nx, ny, occ, 'CAPTURE_STAND', ' (pháo hạm bắn đất liền tại chỗ)');
+        if (!occ) continue;
+        if (!shoreCaptureCoords.has(`${nx},${ny}`) && occ.side !== side) {
+          if (occ.type === 'NAVY') {
+            if (!blockedByNavy) {
+              pushCapture(nx, ny, occ, 'CAPTURE_STAND', ' (tên lửa hải đối hải bắn qua đất liền tại chỗ)');
+            }
+          } else if (step <= maxGun) {
+            pushCapture(nx, ny, occ, 'CAPTURE_STAND', ' (pháo hạm bắn đất liền tại chỗ)');
+          }
+        }
+        if (occ.type === 'NAVY') {
+          blockedByNavy = true;
         }
       }
     }
@@ -1657,30 +1823,23 @@ export function applyMockAction(
   const enemySide = actor ? (actor.side === 'RED' ? 'BLUE' : 'RED') : 'BLUE';
   const actorOrigin = actor ? getRootCarrier(actor, pieces).position : action.from_pos;
 
-  const enemyAaZone = actor ? getAirDefenseZones(enemySide, pieces) : [];
-  const enemyAaUnits = actor
-    ? pieces.filter(
-      (p) =>
-        p.is_alive &&
-        !p.carried_by_id &&
-        p.side === enemySide &&
-        (p.type === 'ANTI_AIR' || p.type === 'MISSILE' || p.type === 'NAVY')
-    )
-    : [];
-  const isActorAircraft = actor && actor.type === 'AIRCRAFT' && !actor.is_hero;
-  const isTargetAaUnit = enemyAaUnits.some(
-    (u) => u.position.x === action.to_pos.x && u.position.y === action.to_pos.y
-  );
-  const isInAaZone =
-    isActorAircraft &&
-    actor &&
-    (isTargetAaUnit || isAircraftFlightAffectedByAa(actorOrigin, action.to_pos, enemyAaZone, enemyAaUnits));
+  const target = action.target_piece_id
+    ? pieces.find((p) => p.is_alive && p.piece_id === action.target_piece_id)
+    : undefined;
+  const isActorAircraft = Boolean(actor && actor.type === 'AIRCRAFT' && !actor.is_hero);
+  const { transitInAa, isInAaZone } = actor
+    ? evaluateAircraftAaOutcome(
+        actor,
+        actorOrigin,
+        action.to_pos,
+        action.action_type,
+        target,
+        pieces
+      )
+    : { transitInAa: false, isInAaZone: false };
 
   const allCarriedIds = getAllCarriedPieceIds(action.piece_id, pieces);
   const allCarriedSet = new Set(allCarriedIds);
-  const target = action.target_piece_id
-    ? pieces.find((p) => p.piece_id === action.target_piece_id)
-    : undefined;
   const targetDescendants = new Set(target ? getAllCarriedPieceIds(target.piece_id, pieces) : []);
   const isCarrierPickingUp =
     action.action_type === 'BOARD' &&
@@ -1743,8 +1902,9 @@ export function applyMockAction(
       return p;
     }
 
-    // 2. Quân này là mục tiêu bị tấn công
+    // 2. Quân này là mục tiêu bị tấn công (nếu Máy bay bị bắn hạ trên đường bay thì KHÔNG ăn được mục tiêu ở đích)
     if (action.target_piece_id && p.piece_id === action.target_piece_id) {
+      if (transitInAa) return p;
       captured = { ...p, is_alive: false, carried_by_id: null };
       let scoreValue = (PIECE_SCORES[p.type] || 10) + (p.is_hero ? 10 : 0);
       if (p.type === 'COMMANDER') {
@@ -1759,6 +1919,7 @@ export function applyMockAction(
     // 3 & 4. Quân đang ngồi trên mục tiêu bị tấn công (kể cả lồng nhau)
     if (
       action.target_piece_id &&
+      !transitInAa &&
       targetDescendants.has(p.piece_id)
     ) {
       if (target && target.type === 'HEADQUARTERS') {
@@ -1903,7 +2064,7 @@ export function applyMockAction(
     const fromNot = formatCoordinateNotation(actorOrigin);
     const toNot = formatCoordinateNotation(action.to_pos);
 
-    if (captured || action.target_piece_id) {
+    if (!transitInAa && (captured || action.target_piece_id)) {
       eventType = 'AIR_EXCHANGE';
       const targetUnit: PieceState | undefined = (captured as PieceState | null) || (action.target_piece_id ? pieces.find((p) => p.piece_id === action.target_piece_id) : undefined);
       const targetSym = targetUnit ? (PIECE_NOTATION_SYMBOL[targetUnit.type] || 'B') : 'B';
@@ -1912,6 +2073,62 @@ export function applyMockAction(
       eventType = 'AIR_SHOT_DOWN';
       notation = `${actorSym} ${fromNot} @" ${toNot}`;
       deadPieceForRecord = { ...actor, is_alive: false, position: { ...action.to_pos } };
+    }
+  }
+
+  // =========================================================================
+  // AA_DEFERRED_THREAT: Khi kết thúc lượt của actorSide, nếu Máy bay thường
+  // không bay thoát khỏi vành đai lửa đối phương thì bị bắn hạ khi sang lượt mới
+  // =========================================================================
+  const capturedUnit = captured as PieceState | null;
+  if (evaluateTurnEnd && !(capturedUnit && capturedUnit.type === 'COMMANDER')) {
+    const aaZonesAtEnd = getAirDefenseZones(enemySideOfActor, nextPieces);
+    const aaDangerKeys = new Set(aaZonesAtEnd.map((z) => `${z.x},${z.y}`));
+    for (const u of nextPieces) {
+      if (
+        u.is_alive &&
+        !u.carried_by_id &&
+        u.side === enemySideOfActor &&
+        (u.type === 'ANTI_AIR' || u.type === 'MISSILE' || u.type === 'NAVY')
+      ) {
+        aaDangerKeys.add(`${u.position.x},${u.position.y}`);
+      }
+    }
+    const strandedAircraft = nextPieces.filter(
+      (p) =>
+        p.is_alive &&
+        p.side === actorSide &&
+        p.type === 'AIRCRAFT' &&
+        !p.is_hero &&
+        !p.carried_by_id &&
+        aaDangerKeys.has(`${p.position.x},${p.position.y}`)
+    );
+    if (strandedAircraft.length > 0) {
+      const killIds = new Set<string>();
+      const burnedNotes: string[] = [];
+      for (const ac of strandedAircraft) {
+        killIds.add(ac.piece_id);
+        for (const cid of getAllCarriedPieceIds(ac.piece_id, nextPieces)) {
+          killIds.add(cid);
+        }
+        burnedNotes.push(`K ${formatCoordinateNotation(ac.position)} @"`);
+        if (!deadPieceForRecord) {
+          deadPieceForRecord = { ...ac, is_alive: false };
+        }
+      }
+      nextPieces = nextPieces.map((p) => {
+        if (killIds.has(p.piece_id) && p.is_alive) {
+          let pts = (PIECE_SCORES[p.type] || 10) + (p.is_hero ? 10 : 0);
+          if (p.type === 'COMMANDER') pts += 50;
+          scoreDelta[enemySideOfActor] += pts;
+          return { ...p, is_alive: false, carried_by_id: null, carrying_piece_ids: [] };
+        }
+        return p;
+      });
+      nextPieces = applyHeroPromotions(nextPieces);
+      if (burnedNotes.length > 0) {
+        notation = `${notation} ; ${burnedNotes.join(' ; ')}`;
+      }
     }
   }
 

@@ -177,6 +177,7 @@ export const App: React.FC = () => {
   const [boardFlipped, setBoardFlipped] = useState<boolean>(false);
 
   // Agent Selection and AI vs AI Spectator states
+  const [humanSide, setHumanSide] = useState<Side>('RED');
   const [opponentAgentId, setOpponentAgentId] = useState<string>('RULE_BASED_AGENT');
   const [redAgentId, setRedAgentId] = useState<string>('RULE_BASED_AGENT');
   const [blueAgentId, setBlueAgentId] = useState<string>('HEURISTIC_AGENT');
@@ -187,6 +188,8 @@ export const App: React.FC = () => {
   const [analysisPreloadText, setAnalysisPreloadText] = useState<string>('');
 
   const stateVersionRef = useRef<number>(1);
+  const gameSessionIdRef = useRef<string | null>(null);
+  const resetNonceRef = useRef<number>(0);
   const piecesRef = useRef<PieceState[]>(pieces);
   piecesRef.current = pieces;
   const scoresRef = useRef<{ RED: number; BLUE: number }>(scores);
@@ -201,6 +204,11 @@ export const App: React.FC = () => {
   const syncStateVersion = (newVersion: number) => {
     stateVersionRef.current = newVersion;
     setStateVersion(newVersion);
+  };
+
+  const syncGameSessionId = (newSessionId: string | null) => {
+    gameSessionIdRef.current = newSessionId;
+    setGameSessionId(newSessionId);
   };
 
   const appendMatchSnapshot = (snapData: Omit<MatchSnapshot, 'snapshotIndex'>) => {
@@ -261,6 +269,15 @@ export const App: React.FC = () => {
 
   const t = translations[lang];
 
+  const agentOptions = [
+    { id: 'RULE_BASED_AGENT', label: t.game.agentRuleBased },
+    { id: 'HEURISTIC_AGENT', label: t.game.agentHeuristic },
+    { id: 'RANDOM_AGENT', label: t.game.agentRandom },
+    { id: 'MINIMAX_AGENT', label: t.game.agentMinimax },
+    { id: 'ALPHA_BETA_AGENT', label: t.game.agentAlphaBeta },
+    { id: 'ALPHA_BETA_D3_AGENT', label: t.game.agentAlphaBetaD3 },
+  ];
+
   const getAgentDisplayName = (agentId: string) => {
     switch (agentId) {
       case 'RULE_BASED_AGENT':
@@ -273,6 +290,8 @@ export const App: React.FC = () => {
         return t.game.agentMinimax;
       case 'ALPHA_BETA_AGENT':
         return t.game.agentAlphaBeta;
+      case 'ALPHA_BETA_D3_AGENT':
+        return t.game.agentAlphaBetaD3;
       default:
         return agentId;
     }
@@ -295,8 +314,8 @@ export const App: React.FC = () => {
             player_side: 'RED',
             blue_agent_id: 'RULE_BASED_AGENT',
           });
-          if (isMounted) {
-            setGameSessionId(session.game_id);
+          if (isMounted && gameSessionIdRef.current === null && resetNonceRef.current === 0) {
+            syncGameSessionId(session.game_id);
             syncStateVersion(session.state_version);
             if (session.pieces && session.pieces.length > 0) {
               const initNorm = normalizePieces(session.pieces);
@@ -407,8 +426,8 @@ export const App: React.FC = () => {
       setSelectedPieceId((prev) => (prev === piece.piece_id ? null : piece.piece_id));
       return;
     }
-    // Trong chế độ đấu với AI, người chơi không thể chọn quân của AI (Xanh)
-    if (gameMode === 'HUMAN_VS_AI' && piece.side === 'BLUE') {
+    // Trong chế độ đấu với AI, người chơi chỉ được chọn quân thuộc phe của mình
+    if (gameMode === 'HUMAN_VS_AI' && piece.side !== humanSide) {
       return;
     }
 
@@ -627,17 +646,46 @@ export const App: React.FC = () => {
         : opponentAgentId;
     const effectiveTimeBudgetMs = gameMode === 'AI_VS_AI' ? aiVsAiTimeBudgetMs : null;
 
+    const sessionIdAtCall = gameSessionIdRef.current;
+    const nonceAtCall = resetNonceRef.current;
+
     try {
-      if (backendOnline && gameSessionId) {
+      if (backendOnline && sessionIdAtCall) {
         const prevPieces = piecesRef.current;
-        const aiRes = await apiClient.aiStep(gameSessionId, effectiveTimeBudgetMs, currentAgentId);
+        const aiRes = await apiClient.aiStep(sessionIdAtCall, effectiveTimeBudgetMs, currentAgentId);
+        if (resetNonceRef.current !== nonceAtCall) return;
         syncStateVersion(aiRes.state_version);
 
         // PHÒNG THỦ TUYỆT ĐỐI: Kiểm tra quân thực hiện nước đi của AI
         if (aiRes.event.actor_id && aiRes.event.actor_id !== 'COMPOUND') {
           const actorPiece = prevPieces.find((p) => p.piece_id === aiRes.event.actor_id);
           if (actorPiece && actorPiece.side !== actingSide) {
-            console.error('LỖI AN TOÀN: Backend AI trả về quân không thuộc lượt hiện tại! Từ chối thực thi nước đi này.');
+            console.error('LỖI AN TOÀN: Backend AI trả về quân không thuộc lượt hiện tại! Đang đồng bộ lại trạng thái...');
+            try {
+              const fresh = await apiClient.getGame(sessionIdAtCall);
+              if (resetNonceRef.current !== nonceAtCall) return;
+              syncStateVersion(fresh.state_version);
+              const freshNormalized = normalizePieces(fresh.pieces);
+              setPieces(freshNormalized);
+              if (fresh.scores) setScores({ RED: fresh.scores.RED, BLUE: fresh.scores.BLUE });
+              setActiveCompound(extractCompoundState(fresh, freshNormalized));
+              setSideToMove(fresh.side_to_move);
+              if (fresh.status === 'GAME_OVER') {
+                setStatus('GAME_OVER');
+                setGameResult(
+                  buildGameResultFromDTO(
+                    fresh,
+                    movesRef.current,
+                    matchSeconds,
+                    fresh.scores || scoresRef.current,
+                    actingSide
+                  )
+                );
+                setIsGameOverModalOpen(true);
+              }
+            } catch {
+              // Ignore sync fallback errors
+            }
             return;
           }
         }
@@ -794,22 +842,62 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       console.error('Lỗi khi thực thi nước đi AI:', err);
+      if (err instanceof ApiError && backendOnline && sessionIdAtCall && resetNonceRef.current === nonceAtCall) {
+        try {
+          const fresh = await apiClient.getGame(sessionIdAtCall);
+          if (resetNonceRef.current !== nonceAtCall) return;
+          syncStateVersion(fresh.state_version);
+          const freshNormalized = normalizePieces(fresh.pieces);
+          setPieces(freshNormalized);
+          if (fresh.scores) setScores({ RED: fresh.scores.RED, BLUE: fresh.scores.BLUE });
+          setActiveCompound(extractCompoundState(fresh, freshNormalized));
+          setSideToMove(fresh.side_to_move);
+          if (fresh.status === 'GAME_OVER') {
+            setStatus('GAME_OVER');
+            setGameResult(
+              buildGameResultFromDTO(
+                fresh,
+                movesRef.current,
+                matchSeconds,
+                fresh.scores || scoresRef.current,
+                actingSide
+              )
+            );
+            setIsGameOverModalOpen(true);
+          }
+        } catch {
+          // Ignore sync fallback errors
+        }
+      }
     } finally {
       setIsAiThinking(false);
     }
   };
 
-  // Tự động kích hoạt nước đi của AI khi đến lượt phe Xanh trong chế độ HUMAN_VS_AI
+  // Tự động kích hoạt nước đi của AI khi đến lượt phe của AI trong chế độ HUMAN_VS_AI
   useEffect(() => {
     const isBoardView = activeTab === 'play' || activeTab === 'aiVsAi';
     if (status !== 'IN_PROGRESS' || !isBoardView || isReviewingPast) return;
-    if (gameMode === 'HUMAN_VS_AI' && sideToMove === 'BLUE' && !isAiThinking) {
+    if (backendOnline && !gameSessionId) return;
+    const aiSide: Side = humanSide === 'RED' ? 'BLUE' : 'RED';
+    if (gameMode === 'HUMAN_VS_AI' && sideToMove === aiSide && !isAiThinking) {
       const timer = setTimeout(() => {
         triggerAiStep();
       }, 600);
       return () => clearTimeout(timer);
     }
-  }, [sideToMove, gameMode, status, activeTab, isAiThinking, activeCompound, isReviewingPast]);
+  }, [
+    sideToMove,
+    gameMode,
+    humanSide,
+    status,
+    activeTab,
+    isAiThinking,
+    activeCompound,
+    isReviewingPast,
+    gameSessionId,
+    backendOnline,
+  ]);
 
   // Tự động kích hoạt vòng lặp lượt cờ trong chế độ AI_VS_AI (Khán đài)
   useEffect(() => {
@@ -1156,9 +1244,22 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleResetBoard = async (newMode?: GameMode) => {
+  const handleResetBoard = async (
+    newMode?: GameMode,
+    newHumanSide?: Side,
+    newOpponentAgentId?: string
+  ) => {
     const modeToUse = newMode || gameMode;
+    const humanSideToUse = newHumanSide || humanSide;
+    const agentToUse = newOpponentAgentId || opponentAgentId;
     if (newMode) setGameMode(newMode);
+    if (newHumanSide) setHumanSide(newHumanSide);
+    if (newOpponentAgentId) setOpponentAgentId(newOpponentAgentId);
+    if (newMode && newMode !== 'HUMAN_VS_AI') {
+      setBoardFlipped(false);
+    } else if (newHumanSide) {
+      setBoardFlipped(newHumanSide === 'BLUE');
+    }
     setIsAiVsAiPlaying(false);
     const freshInitial = getInitialPieces();
     const initSnaps = [buildInitialSnapshot(freshInitial)];
@@ -1180,21 +1281,30 @@ export const App: React.FC = () => {
     setMatchSeconds(0);
     syncStateVersion(1);
     setIsAiThinking(false);
+    resetNonceRef.current += 1;
+    const currentNonce = resetNonceRef.current;
 
     if (backendOnline) {
+      syncGameSessionId(null);
       try {
         const session = await apiClient.createGame({
           mode: modeToUse,
-          player_side: 'RED',
-          red_agent_id: modeToUse === 'AI_VS_AI' ? redAgentId : null,
+          player_side: modeToUse === 'HUMAN_VS_AI' ? humanSideToUse : 'RED',
+          red_agent_id:
+            modeToUse === 'AI_VS_AI'
+              ? redAgentId
+              : modeToUse === 'HUMAN_VS_AI' && humanSideToUse === 'BLUE'
+              ? agentToUse
+              : null,
           blue_agent_id:
             modeToUse === 'AI_VS_AI'
               ? blueAgentId
-              : modeToUse === 'HUMAN_VS_AI'
-              ? opponentAgentId
+              : modeToUse === 'HUMAN_VS_AI' && humanSideToUse === 'RED'
+              ? agentToUse
               : null,
         });
-        setGameSessionId(session.game_id);
+        if (resetNonceRef.current !== currentNonce) return;
+        syncGameSessionId(session.game_id);
         syncStateVersion(session.state_version);
         if (session.pieces && session.pieces.length > 0) {
           const initNorm = normalizePieces(session.pieces);
@@ -1211,15 +1321,16 @@ export const App: React.FC = () => {
   };
 
   const handleRequestResign = () => {
-    if (status === 'GAME_OVER' || isReviewingPast) return;
+    if (status === 'GAME_OVER' || isReviewingPast || isAiThinking) return;
     setConfirmModalType('RESIGN');
   };
 
   const handleConfirmResign = async () => {
-    const winner: Side = sideToMove === 'RED' ? 'BLUE' : 'RED';
+    const resigningSide: Side = gameMode === 'HUMAN_VS_AI' ? humanSide : sideToMove;
+    const winner: Side = resigningSide === 'RED' ? 'BLUE' : 'RED';
     if (backendOnline && gameSessionId) {
       try {
-        await apiClient.resignGame(gameSessionId, sideToMove);
+        await apiClient.resignGame(gameSessionId, resigningSide);
       } catch (err) {
         console.warn('Backend resign failed:', err);
       }
@@ -1276,13 +1387,37 @@ export const App: React.FC = () => {
     const resolvedWinner: Side | 'DRAW' =
       gameResult?.winner === 'RED' || gameResult?.winner === 'BLUE' ? gameResult.winner : 'DRAW';
     const isAiMatch = gameMode === 'AI_VS_AI' || moves.some((m) => m.telemetry != null);
+    const metaRedName =
+      gameMode === 'HUMAN_VS_AI'
+        ? humanSide === 'RED'
+          ? t.game.youShort
+          : getAgentDisplayName(opponentAgentId)
+        : getAgentDisplayName(redAgentId);
+    const metaBlueName =
+      gameMode === 'HUMAN_VS_AI'
+        ? humanSide === 'BLUE'
+          ? t.game.youShort
+          : getAgentDisplayName(opponentAgentId)
+        : getAgentDisplayName(blueAgentId);
+    const metaRedId =
+      gameMode === 'HUMAN_VS_AI'
+        ? humanSide === 'RED'
+          ? 'HUMAN'
+          : opponentAgentId
+        : redAgentId;
+    const metaBlueId =
+      gameMode === 'HUMAN_VS_AI'
+        ? humanSide === 'BLUE'
+          ? 'HUMAN'
+          : opponentAgentId
+        : blueAgentId;
     const formatted = isAiMatch
       ? formatMovesAsAiJsonRecord(moves, {
           gameId: gameSessionId || undefined,
-          redAgent: getAgentDisplayName(redAgentId),
-          blueAgent: getAgentDisplayName(blueAgentId),
-          redConfigId: redAgentId,
-          blueConfigId: blueAgentId,
+          redAgent: metaRedName,
+          blueAgent: metaBlueName,
+          redConfigId: metaRedId,
+          blueConfigId: metaBlueId,
           winner: resolvedWinner,
           reason: gameResult?.reason || (status === 'GAME_OVER' ? 'GAME_OVER' : 'IN_PROGRESS'),
           finalScores: scores,
@@ -1304,13 +1439,37 @@ export const App: React.FC = () => {
     const resolvedWinner: Side | 'DRAW' =
       gameResult?.winner === 'RED' || gameResult?.winner === 'BLUE' ? gameResult.winner : 'DRAW';
     const isAiMatch = gameMode === 'AI_VS_AI' || moves.some((m) => m.telemetry != null);
+    const metaRedName =
+      gameMode === 'HUMAN_VS_AI'
+        ? humanSide === 'RED'
+          ? t.game.youShort
+          : getAgentDisplayName(opponentAgentId)
+        : getAgentDisplayName(redAgentId);
+    const metaBlueName =
+      gameMode === 'HUMAN_VS_AI'
+        ? humanSide === 'BLUE'
+          ? t.game.youShort
+          : getAgentDisplayName(opponentAgentId)
+        : getAgentDisplayName(blueAgentId);
+    const metaRedId =
+      gameMode === 'HUMAN_VS_AI'
+        ? humanSide === 'RED'
+          ? 'HUMAN'
+          : opponentAgentId
+        : redAgentId;
+    const metaBlueId =
+      gameMode === 'HUMAN_VS_AI'
+        ? humanSide === 'BLUE'
+          ? 'HUMAN'
+          : opponentAgentId
+        : blueAgentId;
     const formatted = isAiMatch
       ? formatMovesAsAiJsonRecord(moves, {
           gameId: gameSessionId || undefined,
-          redAgent: getAgentDisplayName(redAgentId),
-          blueAgent: getAgentDisplayName(blueAgentId),
-          redConfigId: redAgentId,
-          blueConfigId: blueAgentId,
+          redAgent: metaRedName,
+          blueAgent: metaBlueName,
+          redConfigId: metaRedId,
+          blueConfigId: metaBlueId,
           winner: resolvedWinner,
           reason: gameResult?.reason || (status === 'GAME_OVER' ? 'GAME_OVER' : 'IN_PROGRESS'),
           finalScores: scores,
@@ -1428,9 +1587,55 @@ export const App: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Human vs AI: Select Opponent Agent */}
+                {/* Human vs AI: Select Player Side & Opponent Agent */}
                 {gameMode === 'HUMAN_VS_AI' && (
                   <div className={styles.agentSelectSection}>
+                    <span className={styles.agentSelectLabel}>
+                      {t.game.selectPlayerSide}
+                    </span>
+                    <div className={styles.sideSelectorGroup} role="group" aria-label={t.game.selectPlayerSide}>
+                      <button
+                        type="button"
+                        className={`${styles.sidePill} ${humanSide === 'RED' ? styles.sidePillRedActive : ''}`}
+                        onClick={() => {
+                          if (humanSide !== 'RED') {
+                            handleResetBoard('HUMAN_VS_AI', 'RED');
+                          }
+                        }}
+                        disabled={isAiThinking}
+                      >
+                        <span>🔴 {t.game.redSideOption}</span>
+                        <span className={styles.sidePillSub}>
+                          {lang === 'vi' ? 'Đi trước' : '1st turn'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.sidePill} ${humanSide === 'BLUE' ? styles.sidePillBlueActive : ''}`}
+                        onClick={() => {
+                          if (humanSide !== 'BLUE') {
+                            handleResetBoard('HUMAN_VS_AI', 'BLUE');
+                          }
+                        }}
+                        disabled={isAiThinking}
+                      >
+                        <span>🔵 {t.game.blueSideOption}</span>
+                        <span className={styles.sidePillSub}>
+                          {lang === 'vi' ? 'Đi sau' : '2nd turn'}
+                        </span>
+                      </button>
+                    </div>
+                    <div className={styles.sideAiHint}>
+                      <span>🤖 {t.game.aiPlaysSideLabel}</span>
+                      <strong
+                        style={{
+                          color: humanSide === 'RED' ? 'var(--team-blue)' : 'var(--team-red)',
+                        }}
+                      >
+                        {humanSide === 'RED' ? t.game.blueSide : t.game.redSide}
+                      </strong>
+                    </div>
+
                     <label className={styles.agentSelectLabel} htmlFor="opponent-agent-select">
                       {t.game.selectOpponent}
                     </label>
@@ -1442,16 +1647,16 @@ export const App: React.FC = () => {
                         const newAgent = e.target.value;
                         setOpponentAgentId(newAgent);
                         if (moves.length === 0) {
-                          handleResetBoard('HUMAN_VS_AI');
+                          handleResetBoard('HUMAN_VS_AI', humanSide, newAgent);
                         }
                       }}
                       disabled={isAiThinking}
                     >
-                      <option value="RULE_BASED_AGENT">{t.game.agentRuleBased}</option>
-                      <option value="HEURISTIC_AGENT">{t.game.agentHeuristic}</option>
-                      <option value="RANDOM_AGENT">{t.game.agentRandom}</option>
-                      <option value="MINIMAX_AGENT">{t.game.agentMinimax}</option>
-                      <option value="ALPHA_BETA_AGENT">{t.game.agentAlphaBeta}</option>
+                      {agentOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
                     </select>
                     <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
                       <span>⏱️</span>
@@ -1477,11 +1682,11 @@ export const App: React.FC = () => {
                           }}
                           disabled={isAiThinking || isAiVsAiPlaying}
                         >
-                          <option value="RULE_BASED_AGENT">{t.game.agentRuleBased}</option>
-                          <option value="HEURISTIC_AGENT">{t.game.agentHeuristic}</option>
-                          <option value="RANDOM_AGENT">{t.game.agentRandom}</option>
-                          <option value="MINIMAX_AGENT">{t.game.agentMinimax}</option>
-                          <option value="ALPHA_BETA_AGENT">{t.game.agentAlphaBeta}</option>
+                          {agentOptions.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
                       <div className={styles.agentCol}>
@@ -1497,11 +1702,11 @@ export const App: React.FC = () => {
                           }}
                           disabled={isAiThinking || isAiVsAiPlaying}
                         >
-                          <option value="HEURISTIC_AGENT">{t.game.agentHeuristic}</option>
-                          <option value="RULE_BASED_AGENT">{t.game.agentRuleBased}</option>
-                          <option value="RANDOM_AGENT">{t.game.agentRandom}</option>
-                          <option value="MINIMAX_AGENT">{t.game.agentMinimax}</option>
-                          <option value="ALPHA_BETA_AGENT">{t.game.agentAlphaBeta}</option>
+                          {agentOptions.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
                       <div className={styles.agentCol} style={{ marginTop: '0.2rem' }}>
@@ -1728,11 +1933,17 @@ export const App: React.FC = () => {
                       {displayedSideToMove === 'RED'
                         ? gameMode === 'AI_VS_AI'
                           ? `${t.game.redSide} (${getAgentDisplayName(redAgentId)})`
+                          : gameMode === 'HUMAN_VS_AI'
+                          ? humanSide === 'RED'
+                            ? `${t.game.redSide} (${t.game.youShort})`
+                            : `${t.game.redSide} — ${t.game.aiBotName} (${getAgentDisplayName(opponentAgentId)})`
                           : t.game.redSide
                         : gameMode === 'AI_VS_AI'
                         ? `${t.game.blueSide} (${getAgentDisplayName(blueAgentId)})`
                         : gameMode === 'HUMAN_VS_AI'
-                        ? `${t.game.aiBotName} (${getAgentDisplayName(opponentAgentId)})`
+                        ? humanSide === 'BLUE'
+                          ? `${t.game.blueSide} (${t.game.youShort})`
+                          : `${t.game.blueSide} — ${t.game.aiBotName} (${getAgentDisplayName(opponentAgentId)})`
                         : t.game.blueSide}
                     </strong>
                   </span>
@@ -1799,14 +2010,28 @@ export const App: React.FC = () => {
                 {/* Score Overview - Clean typography, no nested tinted pills */}
                 <div className={styles.scoreRow}>
                   <div className={styles.scoreTeam}>
-                    <span className={styles.teamLabelRed}>{t.game.redSide}</span>
+                    <span className={styles.teamLabelRed}>
+                      {t.game.redSide}
+                      {gameMode === 'HUMAN_VS_AI'
+                        ? humanSide === 'RED'
+                          ? ` (${t.game.youShort})`
+                          : ' (AI)'
+                        : ''}
+                    </span>
                     <span className={styles.scoreValue}>
                       {displayedScores.RED}
                     </span>
                   </div>
                   <div className={styles.scoreDivider}>vs</div>
                   <div className={styles.scoreTeam}>
-                    <span className={styles.teamLabelBlue}>{t.game.blueSide}</span>
+                    <span className={styles.teamLabelBlue}>
+                      {t.game.blueSide}
+                      {gameMode === 'HUMAN_VS_AI'
+                        ? humanSide === 'BLUE'
+                          ? ` (${t.game.youShort})`
+                          : ' (AI)'
+                        : ''}
+                    </span>
                     <span className={styles.scoreValue}>
                       {displayedScores.BLUE}
                     </span>
@@ -1885,7 +2110,12 @@ export const App: React.FC = () => {
                         type="button"
                         className="btn btn-secondary"
                         onClick={triggerAiStep}
-                        disabled={status === 'GAME_OVER' || isAiThinking || isReviewingPast}
+                        disabled={
+                          status === 'GAME_OVER' ||
+                          isAiThinking ||
+                          isReviewingPast ||
+                          (gameMode === 'HUMAN_VS_AI' && sideToMove === humanSide)
+                        }
                         title={t.game.aiMoveBtn}
                       >
                         {t.game.aiMoveBtn}
@@ -2369,7 +2599,7 @@ export const App: React.FC = () => {
         result={gameResult}
         moves={moves}
         lang={lang}
-        onNewGame={handleResetBoard}
+        onNewGame={() => handleResetBoard()}
         onClose={() => setIsGameOverModalOpen(false)}
         onAnalyzeMatch={handleAnalyzeMatch}
       />

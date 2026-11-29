@@ -51,6 +51,30 @@ export const Board: React.FC<BoardProps> = ({
     return getAirDefenseZones(enemySide, pieces);
   }, [isAircraftSelected, enemySide, pieces]);
 
+  const enemyAaRings = useMemo(() => {
+    if (!isAircraftSelected || !enemySide) return [];
+    const aaUnits = pieces.filter(
+      (p) =>
+        p.is_alive &&
+        !p.carried_by_id &&
+        p.side === enemySide &&
+        (p.type === 'ANTI_AIR' || p.type === 'MISSILE' || p.type === 'NAVY')
+    );
+
+    return aaUnits.map((unit) => {
+      const center = boardToSvgPoint(unit.position, flipped);
+      const radiusSteps =
+        unit.type === 'MISSILE' ? (unit.is_hero ? 3 : 2) : unit.is_hero ? 2 : 1;
+      return {
+        pieceId: unit.piece_id,
+        cx: center.svgX,
+        cy: center.svgY,
+        rx: radiusSteps * BOARD_GEOMETRY.xStep,
+        ry: radiusSteps * BOARD_GEOMETRY.yStep,
+      };
+    });
+  }, [isAircraftSelected, enemySide, pieces, flipped]);
+
   // Tính toán quỹ đạo nước vừa đi (Vị trí xuất phát, vector mũi tên và vị trí đích đến)
   const lastMoveGeometry = useMemo(() => {
     if (!lastMove || !lastMove.action) return null;
@@ -142,6 +166,15 @@ export const Board: React.FC<BoardProps> = ({
           </clipPath>
           <clipPath id="carriedBadgeClip2" clipPathUnits="userSpaceOnUse">
             <circle cx="0" cy="0" r="9.2" />
+          </clipPath>
+          <clipPath id="aaBoardClip" clipPathUnits="userSpaceOnUse">
+            <rect
+              x={BOARD_GEOMETRY.xOrigin - 26}
+              y={BOARD_GEOMETRY.yOrigin - 26}
+              width={(BOARD_GEOMETRY.totalCols - 1) * BOARD_GEOMETRY.xStep + 52}
+              height={(BOARD_GEOMETRY.totalRows - 1) * BOARD_GEOMETRY.yStep + 52}
+              rx={10}
+            />
           </clipPath>
         </defs>
 
@@ -255,12 +288,30 @@ export const Board: React.FC<BoardProps> = ({
 
         {/* Layer 2.7: Enemy Air Defense Zone */}
         {enemyAaZones.length > 0 && (
-          <g className={styles.airDefenseLayer}>
+          <g className={styles.airDefenseLayer} clipPath="url(#aaBoardClip)">
+            {enemyAaRings.map((ring) => (
+              <g key={`aa-ring-${ring.pieceId}`} className={styles.aaRingGroup}>
+                <ellipse
+                  cx={ring.cx}
+                  cy={ring.cy}
+                  rx={ring.rx}
+                  ry={ring.ry}
+                  className={styles.aaRingFill}
+                />
+                <ellipse
+                  cx={ring.cx}
+                  cy={ring.cy}
+                  rx={ring.rx}
+                  ry={ring.ry}
+                  className={styles.aaRingOutline}
+                />
+              </g>
+            ))}
             {enemyAaZones.map(({ x, y }) => {
               const { svgX, svgY } = boardToSvgPoint({ x, y }, flipped);
               return (
                 <g key={`aa-${x}-${y}`} transform={`translate(${svgX}, ${svgY})`} className={styles.aaZoneGroup}>
-                  <circle cx={0} cy={0} r={22} className={styles.aaZoneCircle} />
+                  <circle cx={0} cy={0} r={20} className={styles.aaZoneCircle} />
                   <circle cx={0} cy={0} r={4.5} className={styles.aaHazardCore} />
                   <text x={0} y={1} className={styles.aaFlameIcon}>
                     🔥
@@ -576,7 +627,10 @@ export const Board: React.FC<BoardProps> = ({
                   </circle>
                   {isHazardAction && (
                     <text x={0} y={-HIT_RADIUS - 2} className={styles.hazardActionText}>
-                      ⚠️ 1 đổi 1
+                      {action.description.includes('không ăn được') ||
+                      action.description.includes('bắn hạ')
+                        ? '⚠️ Bị bắn hạ'
+                        : '⚠️ 1 đổi 1'}
                     </text>
                   )}
                 </g>

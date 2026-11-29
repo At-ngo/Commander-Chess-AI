@@ -145,6 +145,7 @@ export interface GameStateDTO {
   compound_member_ids?: string[];
   compound_moved_piece_ids?: string[];
   last_event?: GameEvent | null;
+  player_side?: Side | null;
   result?: {
     winner?: string | null;
     reason?: TerminationReason | null;

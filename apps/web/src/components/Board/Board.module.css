@@ -219,6 +219,24 @@
   animation: aaPulse 2s infinite ease-in-out;
 }
 
+.aaRingGroup {
+  animation: aaPulse 2s infinite ease-in-out;
+}
+
+.aaRingFill {
+  fill: rgba(239, 68, 68, 0.1);
+  stroke: rgba(239, 68, 68, 0.35);
+  stroke-width: 5;
+}
+
+.aaRingOutline {
+  fill: none;
+  stroke: rgba(248, 113, 113, 0.92);
+  stroke-width: 2.4;
+  stroke-dasharray: 8 4;
+  filter: drop-shadow(0 0 6px rgba(239, 68, 68, 0.65));
+}
+
 .aaZoneCircle {
   fill: rgba(239, 68, 68, 0.22);
   stroke: rgba(239, 68, 68, 0.75);

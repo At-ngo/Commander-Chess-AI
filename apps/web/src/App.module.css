@@ -434,6 +434,74 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 
+/* Human vs AI Side Selector */
+.sideSelectorGroup {
+  display: flex;
+  gap: 0.35rem;
+  background: var(--bg-secondary);
+  padding: 0.2rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+}
+
+.sidePill {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.08rem;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.32rem 0.4rem;
+  border-radius: calc(var(--radius-sm) - 2px);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  text-align: center;
+}
+
+.sidePill:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sidePill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sidePillSub {
+  font-size: 0.64rem;
+  font-weight: 500;
+  opacity: 0.82;
+}
+
+.sidePillRedActive {
+  background: rgba(220, 38, 38, 0.16);
+  border-color: var(--team-red);
+  color: #fca5a5;
+  font-weight: 700;
+}
+
+.sidePillBlueActive {
+  background: rgba(74, 125, 159, 0.22);
+  border-color: var(--team-blue);
+  color: #93c5fd;
+  font-weight: 700;
+}
+
+.sideAiHint {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem;
+  padding: 0.1rem 0.15rem;
+}
+
 /* Agent Selection Controls */
 .agentSelectSection {
   display: flex;

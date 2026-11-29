@@ -90,6 +90,11 @@ export interface Translations {
     modeLabel: string;
     aiBotName: string;
     selectOpponent: string;
+    selectPlayerSide: string;
+    redSideOption: string;
+    blueSideOption: string;
+    aiPlaysSideLabel: string;
+    youShort: string;
     redAgentLabel: string;
     blueAgentLabel: string;
     agentRuleBased: string;
@@ -97,6 +102,7 @@ export interface Translations {
     agentRandom: string;
     agentMinimax: string;
     agentAlphaBeta: string;
+    agentAlphaBetaD3: string;
     btnStartMatch: string;
     btnPauseMatch: string;
     btnResumeMatch: string;
@@ -285,6 +291,11 @@ export const translations: Record<Language, Translations> = {
       modeLabel: 'Chế độ đối kháng',
       aiBotName: 'Tác tử AI',
       selectOpponent: 'Chọn Tác Tử Đối Thủ:',
+      selectPlayerSide: 'Chọn Phe Của Bạn:',
+      redSideOption: 'Quân Đỏ',
+      blueSideOption: 'Quân Xanh',
+      aiPlaysSideLabel: 'AI điều khiển:',
+      youShort: 'Bạn',
       redAgentLabel: 'Tác tử phe Đỏ:',
       blueAgentLabel: 'Tác tử phe Xanh:',
       agentRuleBased: 'RULE-BASE AGENT',
@@ -292,6 +303,7 @@ export const translations: Record<Language, Translations> = {
       agentRandom: 'RANDOM AGENT',
       agentMinimax: 'MINIMAX AGENT (depth=2)',
       agentAlphaBeta: 'ALPHA-BETA AGENT (depth=2, move ordering)',
+      agentAlphaBetaD3: 'ALPHA-BETA AGENT (depth=3, move ordering)',
       btnStartMatch: '▶ Bắt đầu trận',
       btnPauseMatch: '⏸ Tạm dừng',
       btnResumeMatch: '▶ Tiếp tục',
@@ -490,6 +502,11 @@ export const translations: Record<Language, Translations> = {
       modeLabel: 'Combat Mode',
       aiBotName: 'AI Agent',
       selectOpponent: 'Select AI Opponent:',
+      selectPlayerSide: 'Choose Your Force:',
+      redSideOption: 'Red',
+      blueSideOption: 'Blue',
+      aiPlaysSideLabel: 'AI plays:',
+      youShort: 'You',
       redAgentLabel: 'Red Force Agent:',
       blueAgentLabel: 'Blue Force Agent:',
       agentRuleBased: 'RULE-BASE AGENT',
@@ -497,6 +514,7 @@ export const translations: Record<Language, Translations> = {
       agentRandom: 'RANDOM AGENT',
       agentMinimax: 'MINIMAX AGENT (depth=2)',
       agentAlphaBeta: 'ALPHA-BETA AGENT (depth=2, move ordering)',
+      agentAlphaBetaD3: 'ALPHA-BETA AGENT (depth=3, move ordering)',
       btnStartMatch: '▶ Start Match',
       btnPauseMatch: '⏸ Pause',
       btnResumeMatch: '▶ Resume',
