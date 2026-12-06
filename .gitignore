@@ -63,7 +63,7 @@ ehthumbs.db
 
 # Research outputs
 research/results/*
-!research/results/*.xlsx
+!research/results/wandb_experiment_log.csv
 research/runs/*
 !research/runs/README.md
 research/checkpoints/*
