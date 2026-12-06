@@ -12,6 +12,7 @@ import {
   ActionType,
   Position,
 } from '../types';
+import type { RuleCatalogue, RuleSession, RuleVerdict } from '../types/ruleLab';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
@@ -51,6 +52,32 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
 }
 
 export const apiClient = {
+  getRuleCatalogue(signal: AbortSignal): Promise<RuleCatalogue> {
+    return request('/rule-lab/scenarios', { signal });
+  },
+
+  openRuleSession(scenarioId: string | null, side: Side, signal: AbortSignal): Promise<RuleSession> {
+    return request('/rule-lab/sessions', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ scenario_id: scenarioId, side }),
+    });
+  },
+
+  tryRuleAction(session: RuleSession, actionId: string): Promise<{ session: RuleSession; verdict: RuleVerdict }> {
+    return request(`/rule-lab/sessions/${session.session_id}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ action_id: actionId, state_version: session.state_version }),
+    });
+  },
+
+  resetRuleSession(session: RuleSession): Promise<RuleSession> {
+    return request(`/rule-lab/sessions/${session.session_id}/reset`, {
+      method: 'POST',
+      body: JSON.stringify({ state_version: session.state_version }),
+    });
+  },
+
   /**
    * Kiểm tra tình trạng hoạt động của API Backend
    */

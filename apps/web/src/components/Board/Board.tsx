@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { PieceState, LegalAction, MoveRecord, ActiveCompoundState } from '../../types';
+import { PieceState, LegalAction, MoveRecord, ActiveCompoundState, Position } from '../../types';
 import { boardToSvgPoint, formatCoordinateNotation, BOARD_GEOMETRY } from '../../utils/coordinates';
 import {
   getPieceImageUrl,
@@ -21,6 +21,7 @@ interface BoardProps {
   flipped?: boolean;
   readOnly?: boolean;
   lang?: Language;
+  testTargets?: { position: Position; symbol: string; label: string; activate: () => void }[];
 }
 
 const PIECE_SIZE = 60;
@@ -37,6 +38,7 @@ export const Board: React.FC<BoardProps> = ({
   flipped = false,
   readOnly = false,
   lang = 'vi',
+  testTargets,
 }) => {
   const selectedPiece = pieces.find((p) => p.piece_id === selectedPieceId);
   const selectedX = selectedPiece ? selectedPiece.position.x : null;
@@ -44,7 +46,7 @@ export const Board: React.FC<BoardProps> = ({
 
   // Khi click chọn quân Máy bay, tính toán Vành đai lửa phòng không bên đối phương
   const isAircraftSelected =
-    !readOnly && selectedPiece?.type === 'AIRCRAFT' && !selectedPiece.is_hero;
+    !testTargets && !readOnly && selectedPiece?.type === 'AIRCRAFT' && !selectedPiece.is_hero;
   const enemySide = selectedPiece ? (selectedPiece.side === 'RED' ? 'BLUE' : 'RED') : null;
   const enemyAaZones = useMemo(() => {
     if (!isAircraftSelected || !enemySide) return [];
@@ -392,7 +394,9 @@ export const Board: React.FC<BoardProps> = ({
           if (!piece.is_alive || piece.carried_by_id) return null;
 
           const { svgX, svgY } = boardToSvgPoint(piece.position, flipped);
-          const isSelected = selectedPieceId === piece.piece_id;
+          const isSelected = selectedPieceId === piece.piece_id ||
+            Boolean(testTargets && selectedPiece?.carried_by_id &&
+              selectedX === piece.position.x && selectedY === piece.position.y);
           const imgUrl = getPieceImageUrl(piece.type, piece.side);
           const pieceName =
             lang === 'vi'
@@ -413,7 +417,7 @@ export const Board: React.FC<BoardProps> = ({
               className={`${styles.pieceGroup} ${isBlockedByActiveCompound ? styles.pieceGroupBlocked : ''}`}
               onClick={() => {
                 if (isBlockedByActiveCompound) return;
-                if (!readOnly && piece.type === 'HEADQUARTERS' && !piece.is_hero) {
+                if (!testTargets && !readOnly && piece.type === 'HEADQUARTERS' && !piece.is_hero) {
                   const cmdInside = pieces.find(
                     (p) =>
                       p.is_alive &&
@@ -543,6 +547,22 @@ export const Board: React.FC<BoardProps> = ({
         })}
 
         {/* Layer 4: Tactical Legal Action Targets Layer */}
+        {testTargets?.map((target) => {
+          const { svgX, svgY } = boardToSvgPoint(target.position, flipped);
+          return (
+            <g
+              key={`${target.position.x}-${target.position.y}`}
+              className={styles.testTarget}
+              transform={`translate(${svgX}, ${svgY})`}
+              onClick={target.activate}
+            >
+              <title>{target.label}</title>
+              <circle r={HIT_RADIUS} className={styles.actionHitArea} />
+              <circle r={16} className={styles.testTargetBadge} />
+              <text textAnchor="middle" dominantBaseline="central">{target.symbol}</text>
+            </g>
+          );
+        })}
         {Array.from(
           visibleLegalActions.reduce((map, act) => {
             const key = `${act.to_pos.x}_${act.to_pos.y}`;

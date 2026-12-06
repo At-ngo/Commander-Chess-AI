@@ -317,7 +317,7 @@ Mỗi bản ghi tối thiểu cần: `turn_index`, `action_index`, `side`, `piec
 | `NAVY_PASS_SHORE` | Tàu chiến vượt quân ta trên bờ | **CONFIRMED** | Tàu chiến được vượt qua quân đồng minh không phải Hải quân đứng trên bờ biển/bờ sông (DEC-020) |
 | `MISSILE_PIERCE` | Tên lửa ăn xuyên vật cản | **CONFIRMED** | Tên lửa ăn xuyên vật cản (không đi xuyên vật cản) (DEC-020) |
 | `ALL_VS_AIRCRAFT` | Mọi quân chiến đấu tấn công Máy bay | **CONFIRMED** | Toàn bộ quân chiến đấu đều tấn công được Máy bay trong tầm hợp lệ (DEC-020) |
-| `CARRIED_CMD_FACE` | Tư lệnh trên phương tiện chắn đối mặt | **CONFIRMED** | Tư lệnh ngồi trên `TANK`/`AIRCRAFT`/`NAVY`/`HEADQUARTERS` đều chắn đối mặt giữa 2 Tư lệnh (DEC-020) |
+| `CARRIED_CMD_FACE` | Đối mặt khi Tư lệnh được cõng hoặc trú ẩn | **CONFIRMED** | Với `TANK`/`AIRCRAFT`/`NAVY`, xét đối mặt tại vị trí phương tiện gốc, kể cả cõng lồng nhau. Sở chỉ huy thường che đối mặt sau khi Tư lệnh đã vào an toàn. Cấm lên phương tiện hoặc Sở chỉ huy nằm trên tuyến nhìn trống của Tư lệnh địch (DEC-021, §7.1). |
 | `KING_SAFETY_AND_DRAW` | Cấm tự sát tuyệt đối, Chiếu hết & Hòa cờ bí | **CONFIRMED** | Thắng bằng `CHECKMATE` (+50đ); 0 nước đi & không chiếu xử `STALEMATE` (Hòa); tính cả đe dọa triển khai từ phương tiện địch (DEC-019, DEC-020) |
 | `DELAYED_SOLITARY_HQ` | Phong Anh hùng trễ Sở chỉ huy duy nhất | **CONFIRMED** | Khi Tư lệnh đang núp trong SCH duy nhất thì CHƯA phong, bắt buộc Tư lệnh bước ra trước rồi mới phong Anh hùng (DEC-020) |
 | `COAST_OCCUPANCY` | Thế chỗ vs Bắn tại chỗ ở bờ | **CONFIRMED** | Ăn quân ở bờ bắt buộc thế chỗ (`CAPTURE_REPLACE`); bắn đất sâu bắt buộc tại chỗ (`CAPTURE_STAND`) (DEC-008, Q8) |

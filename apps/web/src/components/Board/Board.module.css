@@ -439,3 +439,18 @@
 
 
 
+.testTarget {
+  cursor: pointer;
+  fill: #fff;
+  font: 700 19px system-ui, sans-serif;
+}
+
+.testTargetBadge {
+  fill: #162743;
+  stroke: #fff;
+  stroke-width: 2px;
+}
+
+.testTarget:hover .testTargetBadge {
+  fill: #38527d;
+}

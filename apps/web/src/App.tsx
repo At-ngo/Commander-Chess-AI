@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Header } from './components/Header/Header';
 import { Home } from './components/Home/Home';
 import { Board } from './components/Board/Board';
+import { RuleLab } from './components/RuleLab/RuleLab';
 import { CompoundControlBar } from './components/Board/CompoundControlBar';
 import { PieceDetail } from './components/PieceDetail/PieceDetail';
 import { MoveHistory } from './components/MoveHistory/MoveHistory';
@@ -2228,6 +2229,7 @@ export const App: React.FC = () => {
               </button>
             </div>
 
+            <RuleLab lang={lang} />
             <div className={styles.rulesGrid}>
               {/* Card 1: Địa hình & Bàn cờ */}
               <div className={styles.rulesCard}>

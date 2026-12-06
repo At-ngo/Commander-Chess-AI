@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 
 from .config import settings
 from .routers import health_router, agents_router, games_router, replays_router
+from .routers.rule_lab import router as rule_lab_router
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -70,6 +71,7 @@ app.include_router(health_router, prefix=api_v1_prefix)
 app.include_router(agents_router, prefix=api_v1_prefix)
 app.include_router(games_router, prefix=api_v1_prefix)
 app.include_router(replays_router, prefix=api_v1_prefix)
+app.include_router(rule_lab_router, prefix=api_v1_prefix)
 
 
 @app.get("/")

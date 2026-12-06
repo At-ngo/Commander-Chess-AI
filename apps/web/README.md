@@ -18,8 +18,14 @@ Xây dựng giao diện web cho phép chơi Cờ Tư Lệnh, xem lại ván đ�
 - Play: bàn cờ và chơi với AI.
 - Replays: danh sách và trình phát lại ván đấu.
 - Statistics: biểu đồ và thống kê.
-- Rules: luật chơi và hướng dẫn.
+- Rules: bàn kiểm thử tương tác và cẩm nang luật chơi.
 - Research: chỉ bổ sung khi có nhu cầu quản lý thực nghiệm trên web.
+
+## Bàn kiểm thử luật
+
+Khởi chạy API và web, rồi mở **Luật chơi**. Chọn quân trong thế chuẩn hoặc chọn một thế theo loại quân. Bấm ký hiệu trên bàn hoặc chọn hành động bằng bàn phím. Với thế có sẵn, **Thử nước** so sánh kết quả thực của engine với kỳ vọng của ca. **Đặt lại thế** khôi phục thế ban đầu, kể cả phe đến lượt và quân đang được cõng.
+
+Mã engine ở đầu bàn thử là dấu vân tay của mã nguồn engine Python đang phục vụ web. Ca kiểm thử dùng phiên tạm trong bộ nhớ API. Nếu phiên hết hạn hoặc API khởi động lại, chọn **Mở lại thế**.
 
 ## Bộ chọn ngôn ngữ
 

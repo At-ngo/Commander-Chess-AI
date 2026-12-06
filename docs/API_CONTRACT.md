@@ -547,6 +547,23 @@ Thống kê đối đầu trực tiếp giữa các cặp Agent để phục v�
 
 ---
 
+### 3.6. Rules Lab
+
+The Rules Lab uses the authoritative package engine and keeps separate, in-memory sessions. It adds four routes under `/api/v1/rule-lab`:
+
+| Method and path | Input | Output |
+|---|---|---|
+| `GET /scenarios` | — | `engine_version` source fingerprint and a list of scenarios with `id`, `piece_type`, and bilingual `title`. |
+| `POST /sessions` | Optional `scenario_id` and `side` (default `RED`). The side applies only to the standard position. | Session snapshot (201). |
+| `POST /sessions/{session_id}/actions` | `action_id`, `state_version` from the latest snapshot. The reserved `probe` ID runs the scenario's original test action. | Updated `session` and engine `verdict`. A rule rejection returns 200 with `accepted: false` and the unchanged snapshot. |
+| `POST /sessions/{session_id}/reset` | Current `state_version`. | Snapshot restored to the original position, with a new version. |
+
+A snapshot includes `session_id`, `state_version`, `side_to_move`, `turn_index`, `pieces`, `legal_actions`, nullable `probe`, nullable `expected`, and nullable `terminal` and `winner`. The lab reuses `PieceState` and `LegalAction` fields. Its actions add an `operation` so clients can label board, pickup and other engine operations separately. The scenario expectation specifies `accepted` and optional `code`, `event`, and `terminal` checks. Verdicts expose `accepted`, `code`, `reason`, `generated`, `matches` (null for ordinary actions), `terminal`, `events` and `removed`. The comparison for a probe includes both the move generator and the applied action.
+
+Unknown scenarios and actions return 404, expired sessions return `RULE_SESSION_EXPIRED` (404), stale versions return `RULE_SESSION_CHANGED` (409), and an unavailable engine returns `RULE_ENGINE_UNAVAILABLE` (503). Sessions expire after one hour of inactivity and can be evicted when the process reaches capacity. Restarting the API clears them.
+
+---
+
 ## 4. Mô hình xử lý lỗi (Error Model & Error Codes)
 
 ### Cấu trúc phản hồi lỗi chuẩn:
