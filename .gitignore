@@ -63,7 +63,7 @@ ehthumbs.db
 
 # Research outputs
 research/results/*
-!research/results/wandb_experiment_log.csv
+research/archive/
 research/runs/*
 !research/runs/README.md
 research/checkpoints/*
@@ -107,6 +107,25 @@ docs/CHANGE_REQUESTS.md
 docs/PROGRESS_SLIDE_GUIDE.md
 docs/[Pp]rogress_slide_guide*
 
+# Local research notes and reference material
+/docs/CPP_ENGINE_MIGRATION_PLAN.md
+/docs/CPP_SEARCH_MIGRATION_PLAN.md
+/docs/HEURISTIC_EVALUATION_AND_SEARCH.md
+/docs/REFERENCE_ENGINE_RULES_COMPARISON.md
+/docs/REPOSITORY_DIRECTORY_MAP.md
+/docs/REPOSITORY_STRUCTURE_REVIEW.md
+/docs/RESEARCH_JOURNEY_RANDOM_TO_RL.md
+/docs/RESEARCH_TIMELINE_ADVISOR_REPORT.md
+/docs/RULEBOOK_COMPARISON.md
+/docs/RULES_DIFF_DEMO2_2027.md
+/docs/STANDARDIZATION_PLAN.md
+/docs/rule_chuan_cotulenh.pdf
+
+# Local checks for the previous experiment workflow
+/scripts/test_all_notebook_cells.py
+
 # Local reports and slides (not pushed to git)
 BCGK/
+BCCK/
+/FJCAI2027/
 
