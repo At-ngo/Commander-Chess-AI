@@ -352,10 +352,10 @@ def summarize_pair_results(
             seed_clusters[m.seed].append(g_score)
 
     denom = games_completed if games_completed > 0 else 1
-    win_rate_a = wins_a / denom if games_completed > 0 else 0.0
-    draw_rate = draws / denom if games_completed > 0 else 0.0
-    loss_rate_a = losses_a / denom if games_completed > 0 else 0.0
-    score_a = (wins_a + 0.5 * draws) / denom if games_completed > 0 else 0.0
+    win_rate_a = wins_a / denom if games_completed > 0 else float("nan")
+    draw_rate = draws / denom if games_completed > 0 else float("nan")
+    loss_rate_a = losses_a / denom if games_completed > 0 else float("nan")
+    score_a = (wins_a + 0.5 * draws) / denom if games_completed > 0 else float("nan")
 
     wilson = wilson_confidence_interval(wins_a, games_completed, confidence=confidence)
 
@@ -396,11 +396,11 @@ def summarize_pair_results(
         "draw_rate": draw_rate,
         "loss_rate_a": loss_rate_a,
         "score_a": score_a,
-        "score_ci_low": float(boot["lower"]),
-        "score_ci_high": float(boot["upper"]),
-        "win_rate_ci_low": float(wilson["lower"]),
-        "win_rate_ci_high": float(wilson["upper"]),
-        "ci_method": ci_method,
+        "score_ci_low": float(boot["lower"]) if games_completed else float("nan"),
+        "score_ci_high": float(boot["upper"]) if games_completed else float("nan"),
+        "win_rate_ci_low": float(wilson["lower"]) if games_completed else float("nan"),
+        "win_rate_ci_high": float(wilson["upper"]) if games_completed else float("nan"),
+        "ci_method": ci_method if games_completed else "not_applicable",
         "bootstrap_resamples": bootstrap_resamples,
         "mean_decision_ms_a": float(np.mean(times_a)) if times_a else 0.0,
         "p95_decision_ms_a": float(np.percentile(times_a, 95)) if times_a else 0.0,

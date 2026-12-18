@@ -25,6 +25,7 @@ from .king_safety import evaluate_king_safety
 from .material import evaluate_material
 from .mobility import evaluate_mobility
 from .position import evaluate_position
+from .pst import resolve_pst
 from .safe_check import evaluate_safe_check
 from .tactical import evaluate_tactical
 from .weights import (
@@ -66,6 +67,7 @@ class CCHEFEvaluator:
 
     def __init__(self, config: Mapping[str, Any] | None = None) -> None:
         self.resolved_config = resolve_cchef_config(config)
+        self.pst = resolve_pst(config.get("pst") if config is not None else None)
         self.variant: str = self.resolved_config["variant"]
         self.enabled_features: tuple[str, ...] = self.resolved_config["enabled_features"]
         self.raw_weights: dict[str, float] = dict(self.resolved_config["raw_weights"])
@@ -137,7 +139,7 @@ class CCHEFEvaluator:
         if "Q" in active:
             raw["Q"] = evaluate_safe_check(ev_ctx, perspective)
         if "P" in active:
-            raw["P"] = evaluate_position(ev_ctx, perspective)
+            raw["P"] = evaluate_position(ev_ctx, perspective, self.pst)
         if "C" in active:
             raw["C"] = evaluate_mobility(ev_ctx, perspective)
         if "D" in active:

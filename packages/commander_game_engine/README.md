@@ -5,6 +5,27 @@
 
 Cung cấp một nguồn xác thực duy nhất cho trạng thái bàn cờ, nước đi hợp lệ và kết quả ván đấu.
 
+## Chạy với Python hoặc C++
+
+Engine dùng Python mặc định. Để bật C++ cho DEC-029, cần trình biên dịch C++17 và CMake 3.24 trở lên. Từ thư mục gốc, chạy trong môi trường Python đã kích hoạt.
+
+```powershell
+python -m pip install -e .
+python -m pip install ./packages/commander_game_engine_cpp
+python -c "import commander_game_engine_native"
+$env:COMMANDER_CHESS_ENGINE = "cpp"
+```
+
+Đặt biến môi trường trước khi khởi động Python hoặc kernel Jupyter. Để dùng thêm tìm kiếm và hàm đánh giá C++, đặt cả `COMMANDER_CHESS_SEARCH` và `COMMANDER_CHESS_EVALUATOR` thành `cpp`. Chọn `python` cho cả ba biến khi cần đối chiếu hai bản triển khai.
+
+Có thể kiểm thử lõi C++ độc lập với Python bằng CTest.
+
+```powershell
+cmake -S packages/commander_game_engine_cpp -B build/engine -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/engine --config Release
+ctest --test-dir build/engine -C Release --output-on-failure
+```
+
 ## Trách nhiệm
 
 - Khởi tạo bàn cờ.

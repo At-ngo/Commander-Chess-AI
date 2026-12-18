@@ -21,6 +21,9 @@ _BUILTIN_CANDIDATES: dict[str, tuple[str, str]] = {
     "alphabeta": ("agents.alpha_beta_agent", "AlphaBetaAgent"),
     "mcts": ("agents.mcts_agent", "MCTSAgent"),
     "neural": ("agents.neural_agent", "MLPValueAgent"),
+    "neural_value": ("agents.neural_agent", "MLPValueAgent"),
+    "neural_policy": ("agents.neural_agent", "MLPPolicyAgent"),
+    "neural_dual": ("agents.neural_agent", "DualMLPAgent"),
     "reinforce": ("agents.reinforce_agent", "ReinforceAgent"),
 }
 
@@ -39,6 +42,15 @@ _ALIASES: dict[str, str] = {
     "mlp": "neural",
     "neuralagent": "neural",
     "neural_agent": "neural",
+    "valuemlp": "neural_value",
+    "mlp_value": "neural_value",
+    "mlpvalueagent": "neural_value",
+    "policymlp": "neural_policy",
+    "mlp_policy": "neural_policy",
+    "mlppolicyagent": "neural_policy",
+    "dualmlp": "neural_dual",
+    "mlp_dual": "neural_dual",
+    "dualmlpagent": "neural_dual",
     "reinforceagent": "reinforce",
     "reinforce_agent": "reinforce",
 }
@@ -61,20 +73,25 @@ def is_custom_registered(name: str) -> bool:
     return normalize_agent_name(name) in _CUSTOM_REGISTRY
 
 
-def _resolve_agent_builder(canonical_name: str) -> AgentBuilder:
+def _resolve_agent_builder(
+    canonical_name: str,
+    *,
+    class_name_override: str | None = None,
+) -> AgentBuilder:
     if canonical_name in _CUSTOM_REGISTRY:
         return _CUSTOM_REGISTRY[canonical_name]
-    if canonical_name == "random":
+    if canonical_name == "random" and not class_name_override:
         return RandomAgent
     if canonical_name in _BUILTIN_CANDIDATES:
-        module_path, class_name = _BUILTIN_CANDIDATES[canonical_name]
+        module_path, default_class_name = _BUILTIN_CANDIDATES[canonical_name]
+        target_class_name = class_name_override or default_class_name
         try:
             module = importlib.import_module(module_path)
-            cls = getattr(module, class_name)
+            cls = getattr(module, target_class_name)
             return cls
         except (ImportError, AttributeError) as exc:
             raise NotImplementedError(
-                f"Tác tử '{canonical_name}' ({class_name}) chưa được cài đặt tại `{module_path}`. "
+                f"Tác tử '{canonical_name}' ({target_class_name}) chưa được cài đặt tại `{module_path}`. "
                 "Hãy hoàn thiện trong `packages/agents/` hoặc đăng ký qua `register_agent(...)`."
             ) from exc
     raise KeyError(f"Không nhận diện được tên tác tử '{canonical_name}'.")
@@ -116,12 +133,22 @@ def create_agent(
 ) -> BaseAgent:
     """Khởi tạo một instance `BaseAgent` từ tên chuẩn và dict cấu hình."""
     canonical = normalize_agent_name(name)
-    builder = _resolve_agent_builder(canonical)
+    default_key = "neural" if canonical.startswith("neural_") else canonical
 
-    base_cfg = deepcopy(DEFAULT_AGENT_CONFIGS.get(canonical, {}))
+    base_cfg = deepcopy(DEFAULT_AGENT_CONFIGS.get(default_key, {}))
+    class_override = (config or {}).get("class_name")
+    # Nếu chọn neural_policy / neural_dual mà không truyền checkpoint riêng thì không dùng nhầm ckpt ValueMLP
+    if (
+        canonical in ("neural_policy", "neural_dual")
+        or class_override in ("MLPPolicyAgent", "DualMLPAgent")
+    ) and (not config or "checkpoint_path" not in config):
+        base_cfg.pop("checkpoint_path", None)
+
     merged_cfg = deep_merge(base_cfg, config or {})
     merged_cfg.pop("algorithm", None)
     merged_cfg.pop("class_name", None)
+
+    builder = _resolve_agent_builder(canonical, class_name_override=class_override)
 
     resolved_seed = seed if seed is not None else merged_cfg.pop("seed", DEFAULT_SEED)
     merged_cfg.pop("seed", None)

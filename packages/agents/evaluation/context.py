@@ -35,12 +35,6 @@ _DEEP_CROSSERS = frozenset({
     PieceType.ENGINEER,
     PieceType.HEADQUARTERS,
 })
-_AA_UNIT_TYPES = frozenset({
-    PieceType.ANTI_AIRCRAFT,
-    PieceType.MISSILE,
-    PieceType.NAVY,
-})
-
 # Tiền tính toàn bộ offset phòng không cho (PieceType, is_heroic) để tránh cấp phát lặp
 _AA_OFFSETS_CACHE: dict[tuple[PieceType, bool], tuple[tuple[int, int], ...]] = {
     (pt, hero): tuple(rules.anti_air_offsets(pt, hero))
@@ -381,26 +375,24 @@ class EvalContext:
             for side in (Player.RED, Player.BLUE):
                 def_set: set[Position] = set()
                 dng_grid = [False] * 132
-                own_aa_self: list[Position] = []
+                centers: set[Position] = set()
                 for p in pieces_by_player[side]:
-                    if p.carried_by is not None or p.position is None:
+                    offsets = _AA_OFFSETS_CACHE[(p.piece_type, p.is_heroic)]
+                    if not offsets:
                         continue
-                    offs = _AA_OFFSETS_CACHE[(p.piece_type, p.is_heroic)]
-                    if offs:
-                        py, px = p.position
-                        for dy, dx in offs:
-                            ny = py + dy
-                            nx = px + dx
-                            if 0 <= ny < 12 and 0 <= nx < 11:
-                                npos = (ny, nx)
-                                def_set.add(npos)
-                                dng_grid[ny * 11 + nx] = True
-                    if p.piece_type in _AA_UNIT_TYPES:
-                        own_aa_self.append(p.position)
-                        dng_grid[p.position[0] * 11 + p.position[1]] = True
-                def_fs = frozenset(def_set)
-                defended_by[side] = def_fs
-                aa_danger_by[side] = def_fs | frozenset(own_aa_self) if own_aa_self else def_fs
+                    center = rules._air_defense_origin(state, p)
+                    if center is None or not state.board.is_valid_position(center):
+                        continue
+                    py, px = center
+                    centers.add(center)
+                    dng_grid[py * 11 + px] = True
+                    for dy, dx in offsets:
+                        ny, nx = py + dy, px + dx
+                        if 0 <= ny < 12 and 0 <= nx < 11:
+                            def_set.add((ny, nx))
+                            dng_grid[ny * 11 + nx] = True
+                defended_by[side] = frozenset(def_set)
+                aa_danger_by[side] = frozenset(def_set | centers)
                 aa_danger_grid[side] = dng_grid
         else:
             empty_fs: frozenset[Position] = frozenset()

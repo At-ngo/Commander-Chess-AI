@@ -599,6 +599,15 @@ def plot_mcts_tree_from_json(
     return fig
 
 
+from .dec029_tree_tracer import (  # noqa: E402
+    TacticalTreeCase,
+    build_dec029_signature_tree_cases,
+    export_dec029_tree_trace_suite,
+    plot_dec029_tree_comparison,
+    trace_dec029_search_tree_d2,
+)
+
+
 # ===========================================================================
 # TIỆN ÍCH XUẤT VÀ VẼ CÂY TÌM KIẾM ALPHA-BETA (CÓ ĐÁNH DẤU CẮT TỈA)
 # ===========================================================================
@@ -1212,6 +1221,15 @@ def plot_mcts_tree_from_json(
     return fig
 
 
+from .dec029_tree_tracer import (  # noqa: E402
+    TacticalTreeCase,
+    build_dec029_signature_tree_cases,
+    export_dec029_tree_trace_suite,
+    plot_dec029_tree_comparison,
+    trace_dec029_search_tree_d2,
+)
+
+
 def export_mcts_tree_to_dict(
     agent: Any,
     state: GameState,
@@ -1482,3 +1500,12 @@ def plot_mcts_tree_from_json(
         plt.close(fig)
 
     return fig
+
+
+from .dec029_tree_tracer import (  # noqa: E402
+    TacticalTreeCase,
+    build_dec029_signature_tree_cases,
+    export_dec029_tree_trace_suite,
+    plot_dec029_tree_comparison,
+    trace_dec029_search_tree_d2,
+)

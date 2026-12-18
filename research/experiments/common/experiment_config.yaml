@@ -2,11 +2,19 @@
 # Tham chiếu quy chuẩn: `research/experiments/common/README.md` & `research/experiments/TASK.md`
 
 defaults:
-  rules_version: "DEC-021"
-  engine_version: "commander_game_engine-dec021"
+  rules_version: "DEC-029"
+  engine_version: "commander_game_engine-dec029"
+  opening_suite_path: "research/datasets/openings/dec029_opening_suite_100.json"
   games_per_pair: 200
+  ablation_games_per_pair: 200
+  tournament_workers: 4
+  controlled_tournament_workers: 1
+  ablation_seeds: [101, 202, 303, 404, 505]
+  run_controlled_budget: true
+  tracking_enabled: true
+  wandb_project: "vietnamese-commander-chess-ai"
   side_balance: true
-  max_turns: 200
+  max_turns: 300
   draw_on_max_turns: false
   seed: 2026
   seeds: [2026, 42, 0, 7, 123, 1337, 2024, 2025, 3407, 9999]
@@ -22,7 +30,7 @@ defaults:
       description: "Chế độ B: ngân sách tính toán kiểm soát (move_timeout_ms = 1000 ms)."
   time_limit:
     move_timeout_ms: 1000
-    game_timeout_ms: 1800000
+    game_timeout_ms: null
   search_budget:
     max_nodes: 5000
     max_simulations: 200
@@ -100,7 +108,7 @@ agent_configs:
     algorithm: "alphabeta"
     class_name: "AlphaBetaAgent"
     seed: 2026
-    depth: 3
+    depth: 2
     move_ordering: true
     search_budget:
       max_nodes: 10000
@@ -131,75 +139,253 @@ agent_configs:
     is_training: false
     device: "auto"
 
+# H6 cũ dùng làm đối chứng. Kết quả validation EXP-09 mới là căn cứ chọn.
+reference_evaluator:
+  variant: H6
+  weights: {M: 0.30, K: 0.30, Q: 0.10, P: 0.10, C: 0.05, D: 0.05, T: 0.10}
+  scales: {M: 180.0, K: 80.0, Q: 60.0, P: 80.0, C: 60.0, D: 50.0, T: 80.0}
+  enabled_features: [M, K, Q, P, C, D, T]
+  weight_normalization: sum_to_one
+  co_weight: 0.08
+  enable_compound_lookahead: true
+  enable_co_synergy: true
+
+# DEC-029: điền một mục từ candidate_configs.json sau khi duyệt validation.
+# Mục được chọn gồm candidate_id, rules_version, source_run_id và evaluator.
+selected_evaluator:
+  candidate_id: H6_texel
+  rules_version: DEC-029
+  source_run_id: d2e93849d8ff400cbef485c87e3f367b
+  evaluator:
+    variant: H6
+    weights:
+      M: 0.13069475525785096
+      K: 0.1124433771985592
+      Q: 0.08493211898490954
+      P: 0.142276491114138
+      C: 0.09927988683133003
+      D: 0.3154048168983709
+      T: 0.11496855371484126
+    scales:
+      M: 180.0
+      K: 80.0
+      Q: 60.0
+      P: 80.0
+      C: 60.0
+      D: 50.0
+      T: 80.0
+    enabled_features:
+    - M
+    - K
+    - Q
+    - P
+    - C
+    - D
+    - T
+    weight_normalization: sum_to_one
+    co_weight: 0.08
+    enable_compound_lookahead: true
+    enable_co_synergy: true
+    agent_config_id: H6_texel
+    weight_config_id: H6_texel
+
 experiments:
   07_test_random_agent:
+    status: active
+    run_opponent_comparisons: false
+    pairs: [[random, random, random, random]]
     experiment_id: "07_test_random_agent"
-    description: "Kiểm thử chức năng, tính phân phối đều và baseline đối chứng của RandomAgent."
+    description: "Thực nghiệm chính Baseline 0: Kiểm định phân phối đều và đối chứng RandomAgent."
     agent_a: "random"
     agent_b: "random"
     uniformity_samples: 1000
-    wandb_project: "commander-chess-ai"
-    wandb_group: "random-agent"
+    wandb_group: "exp07-main-random"
 
   08_test_rules_agent:
+    status: active
+    # [nhóm, chế độ, tác tử A, tác tử B, nhãn A, nhãn B, biến thể A, biến thể B]
+    pairs:
+      - [benchmark, default, rules, random, Ruleset_A, random, A, null]
+      - [benchmark, default, rules, random, Ruleset_B, random, B, null]
+      - [budget_controlled, controlled, rules, random, Ruleset_A, random, A, null]
+      - [budget_controlled, controlled, rules, random, Ruleset_B, random, B, null]
     experiment_id: "08_test_rules_agent"
-    description: "Kiểm thử Ruleset A / Ruleset B (RuleBasedAgent) và Ablation Luật 3 đối đầu RandomAgent."
+    description: "Thực nghiệm chính Baseline 1: Ruleset A và Ruleset B đối đầu RandomAgent (default & controlled)."
     agent_a: "rules"
     agent_b: "random"
-    wandb_project: "commander-chess-ai"
-    wandb_group: "rules-agent"
+    wandb_group: "exp08-main-rules"
 
-  09_test_heuristic_agent:
-    experiment_id: "09_test_heuristic_agent"
-    description: "Kiểm thử CCHEF HeuristicAgent (HE-01..HE-16, lộ trình H1-H7, CO on/off, Grid Search coarse-to-fine, Ablation vs Ruleset_A và theo dõi W&B)."
+  08_test_rules_agent_research:
+    status: active
+    pairs:
+      - [ablation_h2h, default, rules, rules, Ruleset_B, Ruleset_A, B, A]
+      - [budget_controlled, controlled, rules, rules, Ruleset_B, Ruleset_A, B, A]
+    experiment_id: "08_test_rules_agent_research"
+    description: "Nghiên cứu Ablation Luật 3: Ruleset B đối đầu trực tiếp Ruleset A và phân tích hậu quả nước chiếu."
+    agent_a: "rules"
+    agent_b: "rules"
+    wandb_group: "exp08-research-rules"
+
+  09_test_heuristic_agent_research:
+    status: active
+    resume_supported: true
+    cchef_stage: tuning
+    pst_tables_path: null
+    pst_texel_corpus_manifest: "research/datasets/texel/dec029_v1/static_manifest.json"
+    texel_corpus_manifest: "research/datasets/texel/dec029_v1/static_manifest.json"
+    benchmark_opponents: [random, rules]
+    experiment_id: "09_test_heuristic_agent_research"
+    description: "Nghiên cứu CCHEF: Fit trọng số tĩnh & PST 1-2 pha bằng Texel, chẩn đoán clipping và ablation đặc trưng."
     agent_a: "heuristic"
     agent_b: "random"
     secondary_opponent: "rules"
-    wandb_project: "commander-chess-ai"
-    wandb_group: "heuristic-agent"
+    wandb_group: "exp09-research-cchef"
+
+  09_test_heuristic_agent:
+    status: active
+    resume_supported: true
+    cchef_stage: test
+    requires_selected_evaluator: true
+    benchmark_opponents: [random, rules]
+    experiment_id: "09_test_heuristic_agent"
+    description: "Thực nghiệm chính CCHEF: Nghiệm thu HeuristicAgent dùng evaluator đã duyệt đấu Random và Ruleset A."
+    agent_a: "heuristic"
+    agent_b: "random"
+    secondary_opponent: "rules"
+    wandb_group: "exp09-main-heuristic"
+
+  10_test_minimax_agent_research:
+    status: active
+    resume_supported: true
+    requires_selected_evaluator: true
+    minimax_stage: benchmark
+    texel_leaf_corpus_manifest: "research/datasets/texel/dec029_v1/minimax_leaf_manifest.json"
+    texel_validation_seeds: [151, 262, 373, 484, 595]
+    search_agent:
+      depth: 2
+      max_nodes: 50000
+      candidate_k: null
+      tie_breaking: random
+      agent_config_id: Minimax_d2_full
+      search_profile: &minimax_profile
+        iterative_deepening: true
+        transposition_table: true
+    ablation_node_budgets: [5000, 20000, 50000]
+    ablation_depths: [1, 2]
+    search_profile_ablations:
+      no_iterative: {iterative_deepening: false}
+      no_tt: {transposition_table: false}
+      shortlist20: {candidate_k: 20}
+      shortlist40: {candidate_k: 40}
+      quiescence_1: {quiescence_depth: 1}
+    benchmark_opponents: [random, rules, heuristic]
+    experiment_id: "10_test_minimax_agent_research"
+    description: "Nghiên cứu Minimax: Texel trên lá tìm kiếm, Ablation depth/ngân sách/profile và JSON cây tìm kiếm depth=2."
+    agent_a: "minimax"
+    agent_b: "rules"
+    wandb_group: "exp10-research-minimax"
 
   10_test_minimax_agent:
+    status: active
+    resume_supported: true
+    requires_selected_evaluator: true
+    minimax_stage: benchmark
+    search_agent:
+      depth: 2
+      max_nodes: 50000
+      candidate_k: null
+      tie_breaking: random
+      agent_config_id: Minimax_d2_full
+      search_profile: *minimax_profile
+    benchmark_opponents: [random, rules, heuristic]
     experiment_id: "10_test_minimax_agent"
-    description: "Kiểm thử MinimaxAgent với giới hạn độ sâu và ngân sách tìm kiếm."
+    description: "Thực nghiệm chính Minimax: Minimax_d2_full đối đầu Random, Ruleset A và Heuristic (default & controlled)."
     agent_a: "minimax"
     agent_b: "heuristic"
-    games_per_pair: 20
+    wandb_group: "exp10-main-minimax"
 
   11_test_alphabeta_agent:
+    status: active
+    resume_supported: true
+    requires_selected_evaluator: true
+    minimax_opponent: {depth: 2, max_nodes: 50000, candidate_k: null, tie_breaking: random, agent_config_id: Minimax_d2_full, search_profile: *minimax_profile}
+    benchmark_opponents: [random, rules, heuristic, minimax]
+    search_agent: &alphabeta_base_agent
+      depth: 3
+      max_nodes: 50000
+      candidate_k: null
+      move_ordering: true
+      tie_breaking: random
+      agent_config_id: AlphaBeta_d3_full_pvs
+      search_profile:
+        iterative_deepening: true
+        transposition_table: true
+        killer_history: true
+        pvs: true
     experiment_id: "11_test_alphabeta_agent"
-    description: "Kiểm thử AlphaBetaAgent, đo hiệu quả cắt tỉa so với Minimax."
+    description: "Thực nghiệm chính Alpha-Beta: AlphaBeta_d3_full_pvs đối đầu Random, Ruleset A, Heuristic và Minimax_d2."
     agent_a: "alphabeta"
     agent_b: "minimax"
-    games_per_pair: 20
+    wandb_group: "exp11-main-alphabeta"
+
+  11_test_alphabeta_agent_research:
+    status: active
+    resume_supported: true
+    requires_selected_evaluator: true
+    minimax_opponent: {depth: 2, max_nodes: 50000, candidate_k: null, tie_breaking: random, agent_config_id: Minimax_d2_full, search_profile: *minimax_profile}
+    ablation_node_budgets: [10000, 50000, 100000]
+    ablation_depths: [2, 3, 4]
+    ablation_move_ordering: [true, false]
+    search_profile_ablations:
+      no_iterative: {iterative_deepening: false}
+      no_tt: {transposition_table: false}
+      no_killer_history: {killer_history: false}
+      shortlist40: {candidate_k: 40}
+      no_pvs: {pvs: false}
+      see: {static_exchange: true}
+      quiescence_1: {quiescence_depth: 1}
+      full_depth4: {depth: 4, max_nodes: 100000}
+      lmr_depth4: {late_move_reduction: true, depth: 4, max_nodes: 100000}
+      compound_wide2_depth4: {compound_width: 2, depth: 4, max_nodes: 100000}
+      lmr_compound2_depth4: {late_move_reduction: true, compound_width: 2, depth: 4, max_nodes: 100000}
+      lmr_compound2_depth6: {late_move_reduction: true, compound_width: 2, depth: 6, max_nodes: 200000}
+    benchmark_opponents: [rules]
+    search_agent: *alphabeta_base_agent
+    experiment_id: "11_test_alphabeta_agent_research"
+    description: "Nghiên cứu Alpha-Beta: Ablation depth/ordering/budget/13 profiles (LMR, compound_width) & JSON cây depth=2."
+    agent_a: "alphabeta"
+    agent_b: "rules"
+    wandb_group: "exp11-research-alphabeta"
 
   12_test_mcts:
+    status: planned
     experiment_id: "12_test_mcts"
     description: "Kiểm thử MCTSAgent theo số vòng mô phỏng, hệ số UCB và đối đầu các baselines."
     agent_a: "mcts"
     agent_b: "heuristic"
     games_per_pair: 200
-    wandb_project: "commander-chess-ai"
     wandb_group: "mcts-agent"
 
   13_test_neural_agent:
+    status: planned
     experiment_id: "13_test_neural_agent"
     description: "Kiểm thử NeuralNetworkAgent (MLP Level 5) đánh giá lá và Action Masking."
     agent_a: "neural"
     agent_b: "heuristic"
     games_per_pair: 200
-    wandb_project: "commander-chess-ai"
     wandb_group: "neural-agent"
 
   14_test_reinforce_agent:
+    status: planned
     experiment_id: "14_test_reinforce_agent"
     description: "Kiểm thử ReinforceAgent (Policy Gradient REINFORCE Level 6) với Baseline Value Network."
     agent_a: "reinforce"
     agent_b: "heuristic"
     games_per_pair: 200
-    wandb_project: "commander-chess-ai"
     wandb_group: "reinforce-agent"
 
   13_compare_agents:
+    status: planned
     experiment_id: "13_compare_agents"
     description: "Đấu vòng tròn so sánh toàn diện các tác tử đã hoàn thiện."
     agent_a: "alphabeta"

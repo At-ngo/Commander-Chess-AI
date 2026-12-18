@@ -12,6 +12,7 @@ from .imports import COMMON_DIR, DEFAULT_SEED, PROJECT_ROOT, RESULTS_DIR, RUNS_D
 
 
 DEFAULT_CONFIG_PATH = COMMON_DIR / "experiment_config.yaml"
+REBUILD_RULES_VERSION = "DEC-029"
 
 POPULAR_SEEDS: list[int] = [2026, 42, 0, 7, 123, 1337, 2024, 2025, 3407, 9999]
 
@@ -32,11 +33,11 @@ REQUIRED_CONFIG_KEYS = (
 )
 
 DEFAULT_EXPERIMENT_SETTINGS: dict[str, Any] = {
-    "rules_version": "DEC-020",
-    "engine_version": "commander_game_engine-dec020",
+    "rules_version": REBUILD_RULES_VERSION,
+    "engine_version": "commander_game_engine-dec029",
     "games_per_pair": 200,
     "side_balance": True,
-    "max_turns": 200,
+    "max_turns": 300,
     "draw_on_max_turns": False,
     "seed": DEFAULT_SEED,
     "seeds": list(POPULAR_SEEDS),
@@ -55,7 +56,7 @@ DEFAULT_EXPERIMENT_SETTINGS: dict[str, Any] = {
     },
     "time_limit": {
         "move_timeout_ms": 1000,
-        "game_timeout_ms": 1800000,
+        "game_timeout_ms": None,
     },
     "search_budget": {
         "max_nodes": 5000,
@@ -221,10 +222,24 @@ def validate_experiment_config(config: dict[str, Any]) -> None:
 
     if not isinstance(config["experiment_id"], str) or not config["experiment_id"].strip():
         raise ValueError("`experiment_id` phải là chuỗi không rỗng.")
-    if not isinstance(config["games_per_pair"], int) or config["games_per_pair"] <= 0:
+    if type(config["games_per_pair"]) is not int or config["games_per_pair"] <= 0:
         raise ValueError("`games_per_pair` phải là số nguyên dương.")
     if not isinstance(config["side_balance"], bool):
         raise ValueError("`side_balance` phải là boolean.")
+    if config["side_balance"] and config["games_per_pair"] % 2:
+        raise ValueError("Lịch đảo màu cần số ván chẵn.")
+    if type(config.get("max_turns")) is not int or config["max_turns"] <= 0:
+        raise ValueError("max_turns phải là số nguyên dương.")
+
+    if config.get("status") == "active":
+        if config["rules_version"] != REBUILD_RULES_VERSION:
+            raise ValueError(f"Bộ benchmark rebuild chỉ chạy với luật {REBUILD_RULES_VERSION}.")
+        for key in ("ablation_games_per_pair", "stress_games_per_pair"):
+            if key in config:
+                count = config[key]
+                if type(count) is not int or count <= 0 or (config["side_balance"] and count % 2):
+                    raise ValueError(f"Số ván không hợp lệ ở {key}.")
+
     if not isinstance(config.get("draw_on_max_turns", False), bool):
         raise ValueError("`draw_on_max_turns` phải là boolean.")
     if not isinstance(config["seeds"], list) or not config["seeds"] or not all(
@@ -279,6 +294,9 @@ def load_experiment_config(
     if overrides:
         resolved = deep_merge(resolved, overrides)
 
+    for key in ("reference_evaluator", "selected_evaluator"):
+        if key in raw:
+            resolved[key] = deepcopy(raw[key])
     validate_experiment_config(resolved)
 
     output_base = Path(resolved["output_location"])

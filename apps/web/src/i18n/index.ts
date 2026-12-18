@@ -82,6 +82,7 @@ export interface Translations {
     capturedCommanderTitle: string;
     backendOnline: string;
     backendOffline: string;
+    retryConnection: string;
     aiThinking: string;
     aiMoveBtn: string;
     modeHumanVsAi: string;
@@ -282,7 +283,8 @@ export const translations: Record<Language, Translations> = {
       duration: 'Thời gian tác chiến',
       capturedCommanderTitle: 'TƯ LỆNH BỊ BẮT GIỮ',
       backendOnline: 'API Trực tuyến (FastAPI)',
-      backendOffline: 'Ngoại tuyến (Local Engine)',
+      backendOffline: 'Mất kết nối API',
+      retryConnection: 'Kết nối lại',
       aiThinking: '🤖 AI đang suy nghĩ...',
       aiMoveBtn: '🤖 AI đi hộ',
       modeHumanVsAi: 'Người vs AI',
@@ -493,7 +495,8 @@ export const translations: Record<Language, Translations> = {
       duration: 'Combat Duration',
       capturedCommanderTitle: 'COMMANDER CAPTURED',
       backendOnline: 'API Online (FastAPI)',
-      backendOffline: 'Offline (Local Engine)',
+      backendOffline: 'API disconnected',
+      retryConnection: 'Reconnect',
       aiThinking: '🤖 AI is thinking...',
       aiMoveBtn: '🤖 AI Move',
       modeHumanVsAi: 'Human vs AI',

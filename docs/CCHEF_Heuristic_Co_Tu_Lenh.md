@@ -463,4 +463,23 @@ Tách `Evaluator` khỏi Agent để Minimax và Alpha-Beta dùng **cùng công 
 - Tiêu chí định nghĩa kiểm soát giao điểm (di chuyển, khả năng bắt quân hay tầm bắn) theo loại quân.
 - Giới hạn độ sâu/chi phí của tactical analyzer và cách chuẩn hóa độc lập với tập test.
 
-**Chốt hướng triển khai:** H1 (Material) → H2 (Position, Mobility) → H3 (King Safety) → H4 (Safe Check) → H5 (Deployment) → H6 (Tactical/Transport/Coordination) → H7 (phase-aware weights). Mỗi phiên bản Grid Search **coarse-to-fine**, xác nhận bằng self-play và đối thủ cố định, khóa trọng số trước khi đánh giá tập test cuối. 
+**Chốt hướng triển khai:** H1 (Material) → H2 (Position, Mobility) → H3 (King Safety) → H4 (Safe Check) → H5 (Deployment) → H6 (Tactical/Transport/Coordination) → H7 (phase-aware weights). Mỗi phiên bản Grid Search **coarse-to-fine**, xác nhận bằng self-play và đối thủ cố định, khóa trọng số trước khi đánh giá tập test cuối.
+
+## Phụ lục triển khai trên DEC-028
+
+### Công thức đối chiếu với mã
+
+Với góc nhìn của phe p, hàm evaluate_breakdown trong packages/agents/evaluation/evaluator.py lấy các đặc trưng thô M (vật chất), K (an toàn Tư lệnh), Q (khả năng chiếu an toàn), P (vị trí và địa hình), C (cơ động), D (triển khai) và T (chiến thuật). Mỗi đặc trưng X đang bật được chuẩn hóa theo công thức **x̂ = clip(X / scale_X, −1, 1)**. Điểm trạng thái đang diễn ra là **Σ w_X x̂**. Các đặc trưng tắt đóng góp 0. H7 nội suy hệ số pha trước khi tính tổng. Điểm thắng, thua và hòa đến từ nhánh xử lý trạng thái kết thúc. Điểm thắng/thua hiệu chỉnh theo khoảng cách tới chiếu hết trong tìm kiếm.
+
+Điểm phối hợp hành động được xử lý khi chấm ứng viên và xem trước lượt tổ hợp, tách khỏi tổng điểm trạng thái trên. Đối chiếu compute_action_tc trong evaluation và luồng chọn nước trong heuristic_agent.py khi thay đổi đặc trưng này.
+
+| Cấu hình H6 đã khóa | M | K | Q | P | C | D | T |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Trọng số | 0,30 | 0,30 | 0,10 | 0,10 | 0,05 | 0,05 | 0,10 |
+| Scale | 180 | 80 | 60 | 80 | 60 | 50 | 80 |
+
+Giá trị ở bảng là baseline kế thừa, với co_weight=0,08. Trong quy trình DEC-029, giữ cấu hình này làm đối chứng ở reference_evaluator. EXP-09 so sánh các ứng viên trên validation. Sau khi xem kết quả, chủ repo chọn selected_evaluator để nghiệm thu trên test và dùng chung cho EXP-10, EXP-11.
+
+### Cách kiểm tra
+
+Đối chiếu raw_components, normalized_components, weights_used và total_score từ evaluate_breakdown cho từng thế cố định ở cả hai góc nhìn. Kiểm tra đặc trưng tắt, clipping, tổng trọng số, điểm kết thúc và lớp chấm phối hợp. Dùng tests/test_heuristic_cchef.py và mục HE-01–HE-16 của notebook EXP-09. Ghi số đo và cấu hình đã resolve cùng run.

@@ -187,7 +187,24 @@ class GameState:
         Phục vụ mô phỏng trạng thái trong Minimax, MCTS,
         Reinforcement Learning và các thuật toán khác.
         """
-        return deepcopy(self)
+        if type(self) is not GameState or type(self.pieces) is not dict:
+            return deepcopy(self)
+
+        # Allocate the standard pieces directly, then populate them using the
+        # same memo as the state so cargo lists and extra attributes keep their
+        # deepcopy semantics, including shared references and cycles.
+        memo = {}
+        originals = {}
+        for piece in self.pieces.values():
+            if type(piece) is not Piece:
+                return deepcopy(self)
+            if id(piece) not in memo:
+                clone = object.__new__(Piece)
+                memo[id(piece)] = clone
+                originals[id(piece)] = piece
+        for piece_id, original in originals.items():
+            memo[piece_id].__dict__ = deepcopy(original.__dict__, memo)
+        return deepcopy(self, memo)
 
     # ==================================================
     # KIỂM TRA TÍNH NHẤT QUÁN CỦA DỮ LIỆU

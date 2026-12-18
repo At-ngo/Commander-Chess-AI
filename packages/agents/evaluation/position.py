@@ -13,9 +13,11 @@ Tôn trọng đặc thù Cờ Tư Lệnh:
 
 from __future__ import annotations
 
+from commander_game_engine import rules
 from commander_game_engine.game_state import PieceType, Player
 
 from .context import _AA_OFFSETS_CACHE, EvalContext, opponent_of
+from .pst import pst_bonus, pst_phase
 
 # Bảng trọng số chiến lược giao điểm `W[y][x]` (12x11), ĐỐI XỨNG TUYỆT ĐỐI theo `y <-> 11 - y`.
 def _build_terrain_weight_grid() -> list[list[float]]:
@@ -60,7 +62,7 @@ _NAVY_SEA_CONTROL_DIRS: tuple[tuple[int, int], ...] = (
 )
 
 
-def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
+def _side_position_and_control(ctx: EvalContext, side: Player, pst=None, phase=1.0) -> float:
     """Tính tổng điểm kiểm soát địa hình + đóng quân hợp lệ cho `side`."""
     opp = opponent_of(side)
     is_red = side == Player.RED
@@ -80,17 +82,18 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
         adv_y = y if is_red else (11 - y)
         ptype = p.piece_type
         hero = p.is_heroic
+        static_placement = 0.0
 
         # 1. Điểm vị trí đứng đặc thù từng loại quân theo địa hình thực tế
         if ptype == PieceType.NAVY:
             if x == 2:
-                placement += 3.2
+                static_placement += 3.2
             elif x == 1:
-                placement += 2.2
+                static_placement += 2.2
             if y in (5, 6):
-                placement += 3.5
+                static_placement += 3.5
             elif 3 <= adv_y <= 8:
-                placement += 1.6
+                static_placement += 1.6
             reach = 4 if hero else 3
             for ddy, ddx in _NAVY_SEA_CONTROL_DIRS:
                 for step in range(1, reach + 1):
@@ -107,7 +110,7 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
                 placement -= 10.0
             else:
                 if adv_y >= 4:
-                    placement += 2.8
+                    static_placement += 2.8
             reach = 5 if hero else 4
             for ddy, ddx in _NAVY_SEA_CONTROL_DIRS:
                 for step in range(1, reach + 1):
@@ -121,12 +124,14 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
                         ctrl[n_idx] += 0.42
 
         elif ptype in (PieceType.ANTI_AIRCRAFT, PieceType.MISSILE):
-            if p.carried_by is None:
+            center = rules._air_defense_origin(ctx.state, p)
+            if center is not None:
+                aa_y, aa_x = center
                 aa_zone = _AA_OFFSETS_CACHE[(ptype, hero)]
                 protected_allies = 0
                 covered_fords = 0
                 for oy, ox in aa_zone:
-                    ny, nx = y + oy, x + ox
+                    ny, nx = aa_y + oy, aa_x + ox
                     if 0 <= ny < 12 and 0 <= nx < 11:
                         n_idx = ny * 11 + nx
                         ctrl[n_idx] += 0.35
@@ -137,13 +142,13 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
                             covered_fords += 1
                 placement += 1.2 * min(protected_allies, 4) + 1.5 * min(covered_fords, 2)
             if 3 <= adv_y <= 7:
-                placement += 1.8
+                static_placement += 1.8
 
         elif ptype == PieceType.ARTILLERY:
             if 3 <= adv_y <= 7:
-                placement += 2.5
+                static_placement += 2.5
             elif adv_y >= 8:
-                placement += 1.5
+                static_placement += 1.5
             reach = 4 if hero else 3
             for ddy, ddx in _NAVY_SEA_CONTROL_DIRS:
                 for step in range(1, reach + 1):
@@ -153,11 +158,11 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
 
         elif ptype == PieceType.TANK:
             if y in (5, 6) and x in (5, 7):
-                placement += 3.5
+                static_placement += 3.5
             elif adv_y >= 6:
-                placement += 3.0
+                static_placement += 3.0
             elif adv_y >= 4:
-                placement += 1.5
+                static_placement += 1.5
             reach = 3 if hero else 2
             dirs = _NAVY_SEA_CONTROL_DIRS if hero else _NAVY_SEA_CONTROL_DIRS[:4]
             for ddy, ddx in dirs:
@@ -172,9 +177,9 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
 
         elif ptype == PieceType.ENGINEER:
             if (is_red and y == 5) or (not is_red and y == 6):
-                placement += 3.2
+                static_placement += 3.2
             elif adv_y >= 4:
-                placement += 1.2
+                static_placement += 1.2
             for ddy, ddx in (_NAVY_SEA_CONTROL_DIRS if hero else _NAVY_SEA_CONTROL_DIRS[:4]):
                 ny, nx = y + ddy, x + ddx
                 if 0 <= ny < 12 and 0 <= nx < 11:
@@ -182,9 +187,9 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
 
         elif ptype in (PieceType.INFANTRY, PieceType.MILITIA):
             if adv_y >= 6:
-                placement += 2.4
+                static_placement += 2.4
             elif adv_y >= 4:
-                placement += 1.1
+                static_placement += 1.1
             dirs = _NAVY_SEA_CONTROL_DIRS if (hero or ptype == PieceType.MILITIA) else _NAVY_SEA_CONTROL_DIRS[:4]
             reach = 2 if hero else 1
             for ddy, ddx in dirs:
@@ -199,7 +204,7 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
 
         elif ptype == PieceType.HEADQUARTERS and hero:
             if adv_y >= 4:
-                placement += 1.5
+                static_placement += 1.5
             for ddy, ddx in _NAVY_SEA_CONTROL_DIRS:
                 for step in (1, 2):
                     ny, nx = y + ddy * step, x + ddx * step
@@ -210,6 +215,8 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
                     if occ_grid[n_idx] is not None:
                         break
 
+        bonus = pst_bonus(p, side, pst, phase) if pst is not None else None
+        placement += static_placement if bonus is None else bonus
         if p.carried_by is None and ptype not in (PieceType.COMMANDER, PieceType.HEADQUARTERS):
             ctrl[y * 11 + x] += 0.80
 
@@ -224,10 +231,15 @@ def _side_position_and_control(ctx: EvalContext, side: Player) -> float:
     return placement + weighted_control
 
 
-def evaluate_position(ctx: EvalContext, perspective: Player) -> float:
+def evaluate_position(ctx: EvalContext, perspective: Player, pst=None) -> float:
     """F4 — Position & Terrain Control đối xứng P(s, p)."""
     opp = opponent_of(perspective)
-    return _side_position_and_control(ctx, perspective) - _side_position_and_control(ctx, opp)
+    phase = pst_phase(ctx.state) if pst is not None else 1.0
+    if pst is not None and pst[0] == "only":
+        def score(side):
+            return sum(pst_bonus(p, side, pst, phase) or 0.0 for p in ctx.pieces_by_player[side])
+        return score(perspective) - score(opp)
+    return _side_position_and_control(ctx, perspective, pst, phase) - _side_position_and_control(ctx, opp, pst, phase)
 
 
 __all__ = ["TERRAIN_WEIGHT_GRID", "evaluate_position"]

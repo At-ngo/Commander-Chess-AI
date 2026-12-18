@@ -506,6 +506,7 @@ class TestRulesIntegration(unittest.TestCase):
             to_pos=Position(x=4, y=5),
             state_version=1,
             is_compound_action=True,
+            carry_cargo=False,
         )
         state2, _ = default_engine_adapter.apply_action(state, req1)
         self.assertEqual(state2.side_to_move, Side.RED, "side_to_move phải giữ nguyên là RED khi is_compound_action=True")
@@ -517,7 +518,7 @@ class TestRulesIntegration(unittest.TestCase):
         req2 = ActionRequest(
             piece_id="r_inf",
             action_type=ActionType.MOVE,
-            to_pos=Position(x=4, y=6),
+            to_pos=Position(x=3, y=4),
             state_version=2,
             is_compound_action=False,
         )
@@ -1124,7 +1125,7 @@ class TestRulesIntegration(unittest.TestCase):
         # Kiểm tra đầy đủ 5 loại quân chở và danh sách quân được chở
         from apps.api.src.services.engine_adapter import can_board_carrier
 
-        # 1. Xe tăng (TANK): chở Bộ binh, Dân quân, Tư lệnh (tối đa 2)
+        # 1. Xe tăng (TANK): chở một Bộ binh, Dân quân hoặc Tư lệnh
         tank = PieceState(piece_id="t", side=Side.RED, type=PieceType.TANK, position=Position(x=4, y=4), is_alive=True)
         inf = PieceState(piece_id="i", side=Side.RED, type=PieceType.INFANTRY, position=Position(x=4, y=4), is_alive=True)
         militia = PieceState(piece_id="m", side=Side.RED, type=PieceType.MILITIA, position=Position(x=4, y=4), is_alive=True)
@@ -2381,19 +2382,26 @@ class TestConfirmedRulesDec020(unittest.TestCase):
                 f"[{adapter_name}] Máy bay Đỏ không bị bắn hạ ngay khi Tên lửa mới áp sát",
             )
 
-            # 2) Lượt Đỏ: Máy bay Đỏ (y=5, x=6) bay thoát ra (y=5, x=8) -> sống sót an toàn!
+            # DEC-027: đường thẳng qua (5,7) bị chặn. Đường chéo tới (6,7) thoát.
+            st_blocked, _ = adapter.apply_action(
+                st_after_msl,
+                ActionRequest(action_type=ActionType.MOVE, piece_id="r_air",
+                              to_pos=Position(x=8, y=5), state_version=st_after_msl.state_version),
+            )
+            self.assertFalse(next(p for p in st_blocked.pieces if p.piece_id == "r_air").is_alive)
+            self.assertEqual(st_blocked.scores[Side.BLUE], 40)
             st_escape, evt_esc = adapter.apply_action(
                 st_after_msl,
                 ActionRequest(
                     action_type=ActionType.MOVE,
                     piece_id="r_air",
-                    to_pos=Position(x=8, y=5),
+                    to_pos=Position(x=7, y=6),
                     state_version=st_after_msl.state_version,
                 ),
             )
             esc_air = next(p for p in st_escape.pieces if p.piece_id == "r_air")
             self.assertTrue(esc_air.is_alive, f"[{adapter_name}] Bay rời khỏi vành đai lửa phải an toàn")
-            self.assertEqual(esc_air.position, Position(x=8, y=5))
+            self.assertEqual(esc_air.position, Position(x=7, y=6))
             self.assertEqual(st_escape.scores[Side.BLUE], 0)
             self.assertNotEqual(evt_esc.event_type, EventType.AIR_SHOT_DOWN)
 

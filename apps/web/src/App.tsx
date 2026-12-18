@@ -27,16 +27,11 @@ import {
 } from './types';
 import { getInitialPieces } from './utils/initialBoard';
 import {
-  getMockLegalActions,
-  applyMockAction,
-  getAllCarriedPieceIds,
-  selectSmartAiAction,
   getRootCarrier,
-  delayedSolitaryHqCommanderId,
-  evaluateTurnHandoffOutcome,
 } from './services/mockGameService';
 import { apiClient, ApiError } from './services/apiClient';
 import { formatFullMatchNotation, formatMovesAsAiJsonRecord } from './utils/recordAnalyzer';
+import { gameRuleText } from './i18n/gameRules';
 import { Language, translations } from './i18n';
 import styles from './App.module.css';
 
@@ -202,7 +197,9 @@ export const App: React.FC = () => {
   const matchSnapshotsRef = useRef<MatchSnapshot[]>(matchSnapshots);
   matchSnapshotsRef.current = matchSnapshots;
 
-  const syncStateVersion = (newVersion: number) => {
+  const [serverActions, setServerActions] = useState<LegalAction[]>([]);
+  const syncStateVersion = (newVersion: number, actions: LegalAction[]) => {
+    setServerActions(actions);
     stateVersionRef.current = newVersion;
     setStateVersion(newVersion);
   };
@@ -309,15 +306,15 @@ export const App: React.FC = () => {
       try {
         const res = await apiClient.checkHealth();
         if (res.status === 'ok' && isMounted) {
-          setBackendOnline(true);
           const session = await apiClient.createGame({
             mode: 'HUMAN_VS_AI',
             player_side: 'RED',
             blue_agent_id: 'RULE_BASED_AGENT',
           });
           if (isMounted && gameSessionIdRef.current === null && resetNonceRef.current === 0) {
+            setBackendOnline(true);
             syncGameSessionId(session.game_id);
-            syncStateVersion(session.state_version);
+            syncStateVersion(session.state_version, session.legal_actions);
             if (session.pieces && session.pieces.length > 0) {
               const initNorm = normalizePieces(session.pieces);
               setPieces(initNorm);
@@ -330,7 +327,7 @@ export const App: React.FC = () => {
           }
         }
       } catch {
-        if (isMounted) {
+        if (isMounted && resetNonceRef.current === 0) {
           setBackendOnline(false);
         }
       }
@@ -343,12 +340,12 @@ export const App: React.FC = () => {
 
   // Combat Match Timer - runs while game is IN_PROGRESS on the board tab
   useEffect(() => {
-    if (status !== 'IN_PROGRESS' || activeTab !== 'play') return;
+    if (!backendOnline || status !== 'IN_PROGRESS' || activeTab !== 'play') return;
     const interval = setInterval(() => {
       setMatchSeconds((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(interval);
-  }, [status, activeTab]);
+  }, [status, activeTab, backendOnline]);
 
   const formattedTime = useMemo(() => {
     const mins = Math.floor(matchSeconds / 60);
@@ -393,27 +390,14 @@ export const App: React.FC = () => {
   const legalActions = useMemo(() => {
     if (status === 'GAME_OVER' || isAiThinking || isReviewingPast || gameMode === 'AI_VS_AI') return [];
     if (!selectedPiece || selectedPiece.side !== sideToMove) return [];
-    // Quy tắc phong Anh hùng trễ: nếu phe chỉ còn 1 Sở chỉ huy + Tư lệnh đang núp bên trong, bắt buộc Tư lệnh thoát ra trước
-    const trapCmdId = delayedSolitaryHqCommanderId(pieces, sideToMove);
-    if (trapCmdId !== null && selectedPiece.piece_id !== trapCmdId) {
-      return [];
-    }
-    // Nếu đang trong lượt tác chiến của tổ hợp và quân này đã đi rồi -> không còn nước đi
-    if (activeCompound && activeCompound.movedPieceIds.includes(selectedPiece.piece_id)) {
-      return [];
-    }
-    return getMockLegalActions(selectedPiece, pieces, carryCargoWithMovement);
-  }, [
-    status,
-    isAiThinking,
-    isReviewingPast,
-    gameMode,
-    selectedPiece,
-    sideToMove,
-    pieces,
-    activeCompound,
-    carryCargoWithMovement,
-  ]);
+    if (!backendOnline || !gameSessionId || (gameMode === 'HUMAN_VS_AI' && sideToMove !== humanSide)) return [];
+    return serverActions.filter((action) =>
+      action.piece_id === selectedPiece.piece_id &&
+      ((action.action_type !== 'MOVE' && action.action_type !== 'CAPTURE_REPLACE') ||
+        (action.carry_cargo ?? true) === carryCargoWithMovement)
+    );
+  }, [status, isAiThinking, isReviewingPast, gameMode, selectedPiece, sideToMove,
+      humanSide, backendOnline, gameSessionId, serverActions, carryCargoWithMovement]);
 
   const handleSelectPiece = (piece: PieceState) => {
     setCarryCargoWithMovement(true);
@@ -472,22 +456,23 @@ export const App: React.FC = () => {
   const handleConfirmCompound = async () => {
     if (isReviewingPast) return;
     const currentSide = sideToMove;
-    const nextSideFallback: Side = currentSide === 'RED' ? 'BLUE' : 'RED';
     const compoundSnapshot = activeCompound;
     const currentPieces = piecesRef.current;
 
     setSelectedPieceId(null);
-    setActiveCompound(null);
     setCarryCargoWithMovement(true);
 
     // Đồng bộ kết thúc lượt tổ hợp sang FastAPI backend (nếu online)
     if (backendOnline && gameSessionId) {
       try {
         const gs = await apiClient.endTurn(gameSessionId, stateVersionRef.current);
-        syncStateVersion(gs.state_version);
+        if (gameSessionIdRef.current !== gameSessionId) return;
+        syncStateVersion(gs.state_version, gs.legal_actions);
         const nextNormalized =
           gs.pieces && gs.pieces.length > 0 ? normalizePieces(gs.pieces) : currentPieces;
         setPieces(nextNormalized);
+        const nextCaptured = nextNormalized.filter(p => !p.is_alive);
+        setCapturedPieces(nextCaptured);
         const nextScores = gs.scores
           ? { RED: gs.scores.RED, BLUE: gs.scores.BLUE }
           : { ...scoresRef.current };
@@ -523,7 +508,7 @@ export const App: React.FC = () => {
         appendMatchSnapshot({
           pieces: nextNormalized,
           scores: nextScores,
-          capturedPieces: capturedPiecesRef.current,
+          capturedPieces: nextCaptured,
           sideToMove: gs.side_to_move,
           lastMove: confirmRecord,
           activeCompound: nextCompound,
@@ -547,7 +532,8 @@ export const App: React.FC = () => {
         if (err instanceof ApiError) {
           try {
             const fresh = await apiClient.getGame(gameSessionId);
-            syncStateVersion(fresh.state_version);
+            if (gameSessionIdRef.current !== gameSessionId) return;
+            syncStateVersion(fresh.state_version, fresh.legal_actions);
             const freshNormalized = normalizePieces(fresh.pieces);
             setPieces(freshNormalized);
             setScores({ RED: fresh.scores.RED, BLUE: fresh.scores.BLUE });
@@ -560,7 +546,7 @@ export const App: React.FC = () => {
             }
             return;
           } catch {
-            // Fall through to local handling if getGame also fails
+            setBackendOnline(false);
           }
         } else {
           setBackendOnline(false);
@@ -568,71 +554,6 @@ export const App: React.FC = () => {
       }
     }
 
-    const endTurnActorId =
-      compoundSnapshot?.memberIds.find((id) =>
-        currentPieces.some((p) => p.is_alive && p.piece_id === id)
-      ) ||
-      currentPieces.find((p) => p.is_alive && p.side === currentSide)?.piece_id ||
-      'COMPOUND';
-    const endTurnAction: LegalAction = {
-      action_id: `confirm_${Date.now()}`,
-      action_type: 'END_TURN',
-      piece_id: endTurnActorId,
-      from_pos: compoundSnapshot?.originPos || { x: 0, y: 0 },
-      to_pos: compoundSnapshot?.originPos || { x: 0, y: 0 },
-      target_piece_id: null,
-      notation: 'CONFIRM_DEPLOYMENT',
-      description:
-        lang === 'vi'
-          ? 'Đã xác nhận hoàn tất lượt tác chiến của tổ hợp.'
-          : 'Compound deployment turn completed.',
-    };
-    const { event } = applyMockAction(endTurnAction, currentPieces, true);
-    const finalScores = {
-      RED: scoresRef.current.RED + event.score_delta.RED,
-      BLUE: scoresRef.current.BLUE + event.score_delta.BLUE,
-    };
-    if (event.score_delta.RED > 0 || event.score_delta.BLUE > 0) {
-      setScores(finalScores);
-    }
-    const confirmRecord: MoveRecord = {
-      move_number: movesRef.current.length + 1,
-      side: currentSide,
-      action: endTurnAction,
-      notation: event.notation || 'CONFIRM_DEPLOYMENT',
-      captured_piece_type: null,
-      timestamp: Date.now(),
-    };
-    const nextMoves: MoveRecord[] = [...movesRef.current, confirmRecord];
-    setMoves(nextMoves);
-
-    appendMatchSnapshot({
-      pieces: currentPieces,
-      scores: finalScores,
-      capturedPieces: capturedPiecesRef.current,
-      sideToMove: nextSideFallback,
-      lastMove: confirmRecord,
-      activeCompound: null,
-      movesCount: nextMoves.length,
-    });
-
-    if (event.details?.is_checkmate || event.details?.is_stalemate) {
-      const isStale = Boolean(event.details?.is_stalemate);
-      setStatus('GAME_OVER');
-      setGameResult({
-        winner: isStale ? 'DRAW' : currentSide,
-        reason: isStale ? 'STALEMATE' : 'CHECKMATE',
-        final_scores: finalScores,
-        total_turns: Math.ceil(nextMoves.length / 2),
-        total_moves: nextMoves.length,
-        duration_seconds: matchSeconds,
-        captured_commander_side: null,
-      });
-      setIsGameOverModalOpen(true);
-      return;
-    }
-
-    setSideToMove(nextSideFallback);
   };
 
   const triggerAiStep = async () => {
@@ -655,7 +576,7 @@ export const App: React.FC = () => {
         const prevPieces = piecesRef.current;
         const aiRes = await apiClient.aiStep(sessionIdAtCall, effectiveTimeBudgetMs, currentAgentId);
         if (resetNonceRef.current !== nonceAtCall) return;
-        syncStateVersion(aiRes.state_version);
+        syncStateVersion(aiRes.state_version, aiRes.game_state.legal_actions);
 
         // PHÒNG THỦ TUYỆT ĐỐI: Kiểm tra quân thực hiện nước đi của AI
         if (aiRes.event.actor_id && aiRes.event.actor_id !== 'COMPOUND') {
@@ -665,7 +586,7 @@ export const App: React.FC = () => {
             try {
               const fresh = await apiClient.getGame(sessionIdAtCall);
               if (resetNonceRef.current !== nonceAtCall) return;
-              syncStateVersion(fresh.state_version);
+              syncStateVersion(fresh.state_version, fresh.legal_actions);
               const freshNormalized = normalizePieces(fresh.pieces);
               setPieces(freshNormalized);
               if (fresh.scores) setScores({ RED: fresh.scores.RED, BLUE: fresh.scores.BLUE });
@@ -685,7 +606,7 @@ export const App: React.FC = () => {
                 setIsGameOverModalOpen(true);
               }
             } catch {
-              // Ignore sync fallback errors
+              setBackendOnline(false);
             }
             return;
           }
@@ -805,41 +726,6 @@ export const App: React.FC = () => {
         setSelectedPieceId(null);
         setActiveCompound(nextCompound);
         setSideToMove(aiRes.game_state.side_to_move);
-      } else {
-        // Fallback ngoại tuyến (Mock engine) - Tác tử AI thông minh bao gồm cả tổ hợp cõng quân & END_TURN
-        const smartAction = selectSmartAiAction(
-          piecesRef.current,
-          actingSide,
-          activeCompound,
-          currentAgentId
-        );
-        if (smartAction) {
-          if (smartAction.action_type === 'END_TURN') {
-            await handleConfirmCompound();
-          } else {
-            await handleExecuteAction(smartAction, true);
-          }
-        } else if (!activeCompound) {
-          const outcome = evaluateTurnHandoffOutcome(piecesRef.current, actingSide);
-          if (outcome.isCheckmate || outcome.isStalemate) {
-            const opponent: Side = actingSide === 'RED' ? 'BLUE' : 'RED';
-            const finalScores = outcome.isCheckmate
-              ? { ...scoresRef.current, [opponent]: scoresRef.current[opponent] + 50 }
-              : { ...scoresRef.current };
-            if (outcome.isCheckmate) setScores(finalScores);
-            setStatus('GAME_OVER');
-            setGameResult({
-              winner: outcome.isCheckmate ? opponent : 'DRAW',
-              reason: outcome.isCheckmate ? 'CHECKMATE' : 'STALEMATE',
-              final_scores: finalScores,
-              total_turns: Math.max(1, Math.ceil(movesRef.current.length / 2)),
-              total_moves: movesRef.current.length,
-              duration_seconds: matchSeconds,
-              captured_commander_side: null,
-            });
-            setIsGameOverModalOpen(true);
-          }
-        }
       }
     } catch (err) {
       console.error('Lỗi khi thực thi nước đi AI:', err);
@@ -847,7 +733,7 @@ export const App: React.FC = () => {
         try {
           const fresh = await apiClient.getGame(sessionIdAtCall);
           if (resetNonceRef.current !== nonceAtCall) return;
-          syncStateVersion(fresh.state_version);
+          syncStateVersion(fresh.state_version, fresh.legal_actions);
           const freshNormalized = normalizePieces(fresh.pieces);
           setPieces(freshNormalized);
           if (fresh.scores) setScores({ RED: fresh.scores.RED, BLUE: fresh.scores.BLUE });
@@ -867,9 +753,10 @@ export const App: React.FC = () => {
             setIsGameOverModalOpen(true);
           }
         } catch {
-          // Ignore sync fallback errors
+          setBackendOnline(false);
         }
       }
+      if (!(err instanceof ApiError)) setBackendOnline(false);
     } finally {
       setIsAiThinking(false);
     }
@@ -879,7 +766,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const isBoardView = activeTab === 'play' || activeTab === 'aiVsAi';
     if (status !== 'IN_PROGRESS' || !isBoardView || isReviewingPast) return;
-    if (backendOnline && !gameSessionId) return;
+    if (!backendOnline || !gameSessionId) return;
     const aiSide: Side = humanSide === 'RED' ? 'BLUE' : 'RED';
     if (gameMode === 'HUMAN_VS_AI' && sideToMove === aiSide && !isAiThinking) {
       const timer = setTimeout(() => {
@@ -908,7 +795,7 @@ export const App: React.FC = () => {
       if (isAiVsAiPlaying) setIsAiVsAiPlaying(false);
       return;
     }
-    if (!isAiVsAiPlaying || isAiThinking) return;
+    if (!backendOnline || !gameSessionId || !isAiVsAiPlaying || isAiThinking) return;
 
     const timer = setTimeout(() => {
       triggerAiStep();
@@ -924,101 +811,33 @@ export const App: React.FC = () => {
     activeCompound,
     isReviewingPast,
     aiVsAiSpeedMs,
+    gameSessionId, backendOnline,
     moves.length,
   ]);
 
-  const handleExecuteAction = async (action: LegalAction, isAiAction: boolean = false) => {
-    if (status === 'GAME_OVER' || isReviewingPast || (!isAiAction && isAiThinking)) return;
+  const handleExecuteAction = async (action: LegalAction) => {
+    if (status === 'GAME_OVER' || isReviewingPast || isAiThinking) return;
 
     const currentPieces = piecesRef.current;
     const currentSide = sideToMove;
-    const actorBefore = currentPieces.find((p) => p.piece_id === action.piece_id);
-    const effectiveCarryCargo =
-      action.carry_cargo !== undefined ? action.carry_cargo : carryCargoWithMovement;
-    const actionWithCarry: LegalAction = {
-      ...action,
-      carry_cargo: effectiveCarryCargo,
-    };
-
-    const originPos = activeCompound
-      ? activeCompound.originPos
-      : actorBefore
-      ? { ...getRootCarrier(actorBefore, currentPieces).position }
-      : { ...action.from_pos };
-
-    // Xác định tổ hợp quân gốc nếu nước đi thuộc lượt tác chiến tổ hợp
-    let memberIds: string[] = [];
-    if (activeCompound) {
-      memberIds = activeCompound.memberIds;
-    } else if (actorBefore && action.action_type !== 'BOARD') {
-      const actorWasCarried = actorBefore.carried_by_id != null;
-      const oldRoot = getRootCarrier(actorBefore, currentPieces);
-      const actorDescendants = getAllCarriedPieceIds(actorBefore.piece_id, currentPieces);
-      if (actorWasCarried && oldRoot.type !== 'HEADQUARTERS') {
-        memberIds = [oldRoot.piece_id, ...getAllCarriedPieceIds(oldRoot.piece_id, currentPieces)];
-      } else if (
-        !actorWasCarried &&
-        actorBefore.type !== 'HEADQUARTERS' &&
-        actorDescendants.length > 0 &&
-        (action.action_type === 'CAPTURE_STAND' || effectiveCarryCargo === false)
-      ) {
-        memberIds = [actorBefore.piece_id, ...actorDescendants];
-      }
-    }
-
-    const previouslyMoved = activeCompound ? activeCompound.movedPieceIds : [];
-    const newMoved = previouslyMoved.includes(action.piece_id)
-      ? [...previouslyMoved]
-      : [...previouslyMoved, action.piece_id];
-    const movedAway =
-      action.action_type !== 'CAPTURE_STAND' &&
-      (action.to_pos.x !== originPos.x || action.to_pos.y !== originPos.y);
-    if (movedAway && effectiveCarryCargo !== false) {
-      const travelingCargo = getAllCarriedPieceIds(action.piece_id, currentPieces);
-      for (const tcId of travelingCargo) {
-        if (!newMoved.includes(tcId)) {
-          newMoved.push(tcId);
-        }
-      }
-    }
-
-    // Dự đoán nhanh lượt tổ hợp còn tiếp tục hay không để truyền cờ is_compound_action chính xác cho backend
-    const previewOutcome = applyMockAction(actionWithCarry, currentPieces, false);
-    const previewRemainingAtOrigin = previewOutcome.nextPieces.filter(
-      (p) =>
-        p.is_alive &&
-        memberIds.includes(p.piece_id) &&
-        !newMoved.includes(p.piece_id) &&
-        p.position.x === originPos.x &&
-        p.position.y === originPos.y
-    );
-    const predictedCmdCaptured = Boolean(
-      previewOutcome.capturedPiece && previewOutcome.capturedPiece.type === 'COMMANDER'
-    );
-    const predictedStayInStack =
-      !predictedCmdCaptured &&
-      action.action_type !== 'BOARD' &&
-      action.action_type !== 'END_TURN' &&
-      memberIds.length > 1 &&
-      previewRemainingAtOrigin.length > 0 &&
-      newMoved.length < Math.min(3, memberIds.length);
-
+    const effectiveCarryCargo = action.carry_cargo ?? true;
     // 1. Khi kết nối FastAPI backend online: sử dụng trạng thái trả về từ backend làm chuẩn duy nhất
     if (backendOnline && gameSessionId) {
       try {
         const res = await apiClient.executeAction(gameSessionId, {
+          action_id: action.action_id,
           action_type: action.action_type,
           piece_id: action.piece_id,
           to_pos: action.to_pos,
           target_piece_id: action.target_piece_id,
           state_version: stateVersionRef.current,
-          is_compound_action: predictedStayInStack,
           carry_cargo: effectiveCarryCargo,
         });
-        syncStateVersion(res.state_version);
+        if (gameSessionIdRef.current !== gameSessionId) return;
+        syncStateVersion(res.state_version, res.game_state.legal_actions);
         const gs = res.game_state;
         const nextNormalized =
-          gs.pieces && gs.pieces.length > 0 ? normalizePieces(gs.pieces) : previewOutcome.nextPieces;
+          normalizePieces(gs.pieces);
         const prevDeadIds = new Set(currentPieces.filter((p) => !p.is_alive).map((p) => p.piece_id));
         const newlyDead = nextNormalized.filter((p) => !p.is_alive && !prevDeadIds.has(p.piece_id));
         const nextCaptured =
@@ -1043,7 +862,7 @@ export const App: React.FC = () => {
         const newRecord: MoveRecord = {
           move_number: movesRef.current.length + 1,
           side: currentSide,
-          action: actionWithCarry,
+          action,
           notation: res.event.notation || action.notation,
           captured_piece_type:
             capPiece && !nextNormalized.some((p) => p.is_alive && p.piece_id === capPiece.piece_id)
@@ -1087,7 +906,8 @@ export const App: React.FC = () => {
         if (err instanceof ApiError) {
           try {
             const fresh = await apiClient.getGame(gameSessionId);
-            syncStateVersion(fresh.state_version);
+            if (gameSessionIdRef.current !== gameSessionId) return;
+            syncStateVersion(fresh.state_version, fresh.legal_actions);
             const freshNormalized = normalizePieces(fresh.pieces);
             setPieces(freshNormalized);
             setScores({ RED: fresh.scores.RED, BLUE: fresh.scores.BLUE });
@@ -1110,7 +930,7 @@ export const App: React.FC = () => {
             setSelectedPieceId(null);
             return;
           } catch {
-            // Fall through if unable to reach server
+            setBackendOnline(false);
           }
         } else {
           setBackendOnline(false);
@@ -1118,122 +938,29 @@ export const App: React.FC = () => {
       }
     }
 
-    // 2. Luồng ngoại tuyến (Mock game service)
-    const { nextPieces, event, capturedPiece } = applyMockAction(
-      actionWithCarry,
-      currentPieces,
-      !predictedStayInStack
-    );
-    setPieces(nextPieces);
+  };
 
-    const newlyDead = nextPieces.filter(
-      (np) => !np.is_alive && currentPieces.find((p) => p.piece_id === np.piece_id && p.is_alive)
-    );
-    const nextCaptured =
-      newlyDead.length > 0
-        ? [...capturedPiecesRef.current, ...newlyDead]
-        : capturedPiece
-        ? [...capturedPiecesRef.current, capturedPiece]
-        : capturedPiecesRef.current;
-    if (newlyDead.length > 0 || capturedPiece) {
-      setCapturedPieces(nextCaptured);
-    }
-
-    const finalRedScore = scoresRef.current.RED + event.score_delta.RED;
-    const finalBlueScore = scoresRef.current.BLUE + event.score_delta.BLUE;
-    const finalScores = { RED: finalRedScore, BLUE: finalBlueScore };
-    if (event.score_delta.RED > 0 || event.score_delta.BLUE > 0) {
-      setScores(finalScores);
-    }
-
-    const newRecord: MoveRecord = {
-      move_number: movesRef.current.length + 1,
-      side: currentSide,
-      action: actionWithCarry,
-      notation: event.notation || action.notation,
-      captured_piece_type: capturedPiece ? capturedPiece.type : null,
-      timestamp: Date.now(),
-    };
-    const nextMoves = [...movesRef.current, newRecord];
-    setMoves(nextMoves);
-    setCarryCargoWithMovement(true);
-
-    const isGameEnding =
-      Boolean(capturedPiece && capturedPiece.type === 'COMMANDER') ||
-      Boolean(event.details?.is_checkmate || event.details?.is_stalemate);
-
-    const nextCompoundState: ActiveCompoundState | null =
-      !isGameEnding && predictedStayInStack
-        ? {
-            originPos,
-            memberIds,
-            movedPieceIds: newMoved,
-            actionCount: (activeCompound?.actionCount || 0) + 1,
-          }
-        : null;
-
-    const nextSide: Side = isGameEnding
-      ? currentSide
-      : predictedStayInStack
-      ? currentSide
-      : currentSide === 'RED'
-      ? 'BLUE'
-      : 'RED';
-
-    appendMatchSnapshot({
-      pieces: nextPieces,
-      scores: finalScores,
-      capturedPieces: nextCaptured,
-      sideToMove: nextSide,
-      lastMove: newRecord,
-      activeCompound: nextCompoundState,
-      movesCount: nextMoves.length,
-    });
-
-    // KẾT THÚC TRẬN ĐẤU: Bắt được Tư lệnh đối phương (phòng thủ)
-    if (capturedPiece && capturedPiece.type === 'COMMANDER') {
-      setStatus('GAME_OVER');
-      setGameResult({
-        winner: currentSide,
-        reason: 'COMMANDER_CAPTURED',
-        final_scores: finalScores,
-        total_turns: Math.ceil(nextMoves.length / 2),
-        total_moves: nextMoves.length,
-        duration_seconds: matchSeconds,
-        captured_commander_side: capturedPiece.side,
-      });
-      setIsGameOverModalOpen(true);
-      setSelectedPieceId(null);
-      setActiveCompound(null);
-      return;
-    }
-
-    // KẾT THÚC TRẬN ĐẤU: Chiếu hết (CHECKMATE) hoặc Hòa cờ bí (STALEMATE - DEC-020)
-    if (event.details?.is_checkmate || event.details?.is_stalemate) {
-      const isStale = Boolean(event.details?.is_stalemate);
-      setStatus('GAME_OVER');
-      setGameResult({
-        winner: isStale ? 'DRAW' : currentSide,
-        reason: isStale ? 'STALEMATE' : 'CHECKMATE',
-        final_scores: finalScores,
-        total_turns: Math.ceil(nextMoves.length / 2),
-        total_moves: nextMoves.length,
-        duration_seconds: matchSeconds,
-        captured_commander_side: null,
-      });
-      setIsGameOverModalOpen(true);
-      setSelectedPieceId(null);
-      setActiveCompound(null);
-      return;
-    }
-
-    if (predictedStayInStack && nextCompoundState) {
-      setActiveCompound(nextCompoundState);
-      setSelectedPieceId(null);
-    } else {
-      setActiveCompound(null);
-      setSelectedPieceId(null);
-      setSideToMove(nextSide);
+  const reconnect = async () => {
+    const id = gameSessionIdRef.current;
+    if (!id) return handleResetBoard();
+    try {
+      const gs = await apiClient.getGame(id);
+      if (gameSessionIdRef.current !== id) return;
+      syncStateVersion(gs.state_version, gs.legal_actions);
+      const next = normalizePieces(gs.pieces);
+      setPieces(next);
+      setScores(gs.scores);
+      setCapturedPieces(next.filter(p => !p.is_alive));
+      setSideToMove(gs.side_to_move);
+      setActiveCompound(extractCompoundState(gs, next));
+      setStatus(gs.status);
+      if (gs.status === 'GAME_OVER') {
+        setGameResult(buildGameResultFromDTO(gs, movesRef.current, matchSeconds, gs.scores, gs.side_to_move));
+        setIsGameOverModalOpen(true);
+      }
+      setBackendOnline(true);
+    } catch {
+      setBackendOnline(false);
     }
   };
 
@@ -1280,12 +1007,12 @@ export const App: React.FC = () => {
     setIsGameOverModalOpen(false);
     setConfirmModalType(null);
     setMatchSeconds(0);
-    syncStateVersion(1);
+    syncStateVersion(1, []);
     setIsAiThinking(false);
     resetNonceRef.current += 1;
     const currentNonce = resetNonceRef.current;
 
-    if (backendOnline) {
+    {
       syncGameSessionId(null);
       try {
         const session = await apiClient.createGame({
@@ -1305,8 +1032,9 @@ export const App: React.FC = () => {
               : null,
         });
         if (resetNonceRef.current !== currentNonce) return;
+        setBackendOnline(true);
         syncGameSessionId(session.game_id);
-        syncStateVersion(session.state_version);
+        syncStateVersion(session.state_version, session.legal_actions);
         if (session.pieces && session.pieces.length > 0) {
           const initNorm = normalizePieces(session.pieces);
           const backendSnaps = [buildInitialSnapshot(initNorm)];
@@ -1316,6 +1044,7 @@ export const App: React.FC = () => {
           setPieces(initNorm);
         }
       } catch (err) {
+        if (resetNonceRef.current === currentNonce) setBackendOnline(false);
         console.warn('Backend new game creation failed:', err);
       }
     }
@@ -1326,61 +1055,29 @@ export const App: React.FC = () => {
     setConfirmModalType('RESIGN');
   };
 
-  const handleConfirmResign = async () => {
-    const resigningSide: Side = gameMode === 'HUMAN_VS_AI' ? humanSide : sideToMove;
-    const winner: Side = resigningSide === 'RED' ? 'BLUE' : 'RED';
-    if (backendOnline && gameSessionId) {
-      try {
-        await apiClient.resignGame(gameSessionId, resigningSide);
-      } catch (err) {
-        console.warn('Backend resign failed:', err);
-      }
+  const finishGame = async (kind: 'RESIGN' | 'DRAW') => {
+    if (!backendOnline || !gameSessionId) return;
+    const side = gameMode === 'HUMAN_VS_AI' ? humanSide : sideToMove;
+    try {
+      const gs = kind === 'DRAW'
+        ? await apiClient.drawGame(gameSessionId, side)
+        : await apiClient.resignGame(gameSessionId, side);
+      if (gameSessionIdRef.current !== gameSessionId) return;
+      syncStateVersion(gs.state_version, gs.legal_actions);
+      setStatus(gs.status);
+      setGameResult(buildGameResultFromDTO(gs, movesRef.current, matchSeconds, gs.scores, side));
+      setReviewIndex(null);
+      setConfirmModalType(null);
+      setIsGameOverModalOpen(true);
+    } catch {
+      setBackendOnline(false);
+      setConfirmModalType(null);
     }
-
-    const result: GameResult = {
-      winner,
-      reason: 'RESIGNATION',
-      final_scores: scores,
-      total_turns: Math.max(1, Math.ceil(moves.length / 2)),
-      total_moves: moves.length,
-      duration_seconds: matchSeconds,
-      captured_commander_side: null,
-    };
-    setReviewIndex(null);
-    setStatus('GAME_OVER');
-    setGameResult(result);
-    setConfirmModalType(null);
-    setIsGameOverModalOpen(true);
   };
 
   const handleRequestDraw = () => {
-    if (status === 'GAME_OVER' || isReviewingPast) return;
+    if (!backendOnline || !gameSessionId || status === 'GAME_OVER' || isReviewingPast) return;
     setConfirmModalType('DRAW');
-  };
-
-  const handleConfirmDraw = async () => {
-    if (backendOnline && gameSessionId) {
-      try {
-        await apiClient.drawGame(gameSessionId, sideToMove);
-      } catch (err) {
-        console.warn('Backend draw failed:', err);
-      }
-    }
-
-    const result: GameResult = {
-      winner: 'DRAW',
-      reason: 'MUTUAL_DRAW',
-      final_scores: scores,
-      total_turns: Math.max(1, Math.ceil(moves.length / 2)),
-      total_moves: moves.length,
-      duration_seconds: matchSeconds,
-      captured_commander_side: null,
-    };
-    setReviewIndex(null);
-    setStatus('GAME_OVER');
-    setGameResult(result);
-    setConfirmModalType(null);
-    setIsGameOverModalOpen(true);
   };
 
   const handleCopyMatchLog = () => {
@@ -1804,9 +1501,10 @@ export const App: React.FC = () => {
                 selectedPieceId={selectedPieceId}
                 activeCompound={displayedActiveCompound}
                 carryCargo={carryCargoWithMovement}
+                canLeaveCargo={serverActions.some(a => a.piece_id === selectedPieceId && a.carry_cargo === false)}
                 onToggleCarryCargo={setCarryCargoWithMovement}
                 onSelectPiece={handleSelectPiece}
-                onConfirmCompound={handleConfirmCompound}
+                onConfirmCompound={serverActions.some(a => a.action_type === 'END_TURN') ? handleConfirmCompound : undefined}
                 lang={lang}
                 readOnly={isReviewingPast || status === 'GAME_OVER' || isAiThinking || gameMode === 'AI_VS_AI'}
               />
@@ -1876,8 +1574,9 @@ export const App: React.FC = () => {
                       title={backendOnline ? `${t.game.backendOnline} (v${stateVersion})` : t.game.backendOffline}
                     >
                       <span>{backendOnline ? '🟢' : '🟡'}</span>
-                      <span>{backendOnline ? 'FastAPI' : 'Local'}</span>
+                      <span>{backendOnline ? 'FastAPI' : t.game.backendOffline}</span>
                     </div>
+                    {!backendOnline && <button type="button" onClick={reconnect}>{t.game.retryConnection}</button>}
                     <div className={styles.timerDisplay} title={t.game.timer}>
                       <span>⏱️</span>
                       <span>{formattedTime}</span>
@@ -2244,14 +1943,10 @@ export const App: React.FC = () => {
                       : 'Board features 11 vertical (X: 0..10) and 12 horizontal lines (Y: 0..11), 132 intersections. Origin [0 ; 0] at bottom-left.'}
                   </li>
                   <li>
-                    {lang === 'vi'
-                      ? 'Biển sâu (cột X: 0, 1): Chỉ Hải quân và Máy bay hoạt động. Quân bộ khi tấn công tàu trên biển thì bắn tại chỗ (_@_), tuyệt đối không xuống biển.'
-                      : 'Deep sea (columns X: 0, 1): Reserved for Navy and Aircraft. Land units attacking ships at sea attack in-place (_@_) without entering water.'}
+                    {gameRuleText.sea[lang]}
                   </li>
                   <li>
-                    {lang === 'vi'
-                      ? 'Sông chia đôi hai chiến tuyến (Y: 5..6). Chỉ Bộ binh bơi qua được, hoặc qua 2 Ngầm đá [5;5]-[6;5] và [5;7]-[6;7], hoặc nhờ Công binh chở qua.'
-                      : 'River bisects frontlines (Y: 5..6). Only Infantry can swim across, or pass through 2 underwater stone bridges, or transported by Engineers.'}
+                    {gameRuleText.river[lang]}
                   </li>
                 </ul>
               </div>
@@ -2299,14 +1994,10 @@ export const App: React.FC = () => {
                       : 'Anti-Air (F): 1 orthogonal step. Missile (L): 1–2 orthogonal + 1 diagonal steps. Navy (H): 1 orthogonal step.'}
                   </li>
                   <li>
-                    {lang === 'vi'
-                      ? 'Bắn hạ khi bay qua: Máy bay thường bay qua bất kỳ ô nào thuộc vành đai lửa của địch sẽ bị bắn hạ ngay lập tức.'
-                      : 'Shot down on transit: Standard Aircraft flying through any enemy AA intersection is shot down immediately.'}
+                    {gameRuleText.airDefense[lang]}
                   </li>
                   <li>
-                    {lang === 'vi'
-                      ? 'Quy tắc 1 đổi 1: Máy bay tấn công mục tiêu trong vùng phòng không sẽ tiêu diệt được mục tiêu nhưng bản thân máy bay cũng bị bắn rơi cùng lúc.'
-                      : 'Mutual destruction (1-for-1): Aircraft attacking a target inside AA envelope destroys the target but is shot down simultaneously.'}
+                    {gameRuleText.exchange[lang]}
                   </li>
                   <li>
                     {lang === 'vi'
@@ -2324,19 +2015,13 @@ export const App: React.FC = () => {
                 </h3>
                 <ul className={styles.rulesList}>
                   <li>
-                    {lang === 'vi'
-                      ? 'Xe tăng (T): Chở tối đa 2 quân bộ (Bộ binh, Dân quân, Tư lệnh). Tàu chiến (H): Chở 1 máy bay HOẶC 1 xe tăng HOẶC 2 quân bộ.'
-                      : 'Tank (T): Carries up to 2 infantry units (Infantry, Militia, Commander). Navy (H): Carries 1 aircraft OR 1 tank OR 2 infantry units.'}
+                    {gameRuleText.pairs[lang]}
                   </li>
                   <li>
-                    {lang === 'vi'
-                      ? 'Công binh (C): Đứng ở bờ sông (Y=5 bên Đỏ, Y=6 bên Xanh) để chở 1 vũ khí nặng (Pháo, Cao xạ, Tên lửa) vượt sông sâu.'
-                      : 'Engineer (C): Stationed at riverbank (Y=5 for Red, Y=6 for Blue) to carry 1 heavy weapon (Artillery, Anti-Air, Missile) across deep river.'}
+                    {gameRuleText.ferry[lang]}
                   </li>
                   <li>
-                    {lang === 'vi'
-                      ? 'Lên phương tiện (^): Tốn 1 lượt tác chiến. Triển khai tách quân bằng nước đi hoặc nước ăn hợp lệ của chính quân đó.'
-                      : 'Boarding (^): Costs 1 turn. Deployment from transport executes as a valid move or attack of that carried piece.'}
+                    {gameRuleText.sortie[lang]}
                   </li>
                   <li>
                     {lang === 'vi'
@@ -2354,9 +2039,7 @@ export const App: React.FC = () => {
                 </h3>
                 <ul className={styles.rulesList}>
                   <li>
-                    {lang === 'vi'
-                      ? 'Điều kiện phong: Phong Anh hùng khi quân đi nước chiếu Tư lệnh địch; khi phe chỉ còn đúng 1 quân chiến đấu (không tính Tư lệnh & Sở chỉ huy); hoặc khi chỉ còn Tư lệnh + duy nhất 1 Sở chỉ huy.'
-                      : 'Promotion conditions: Promoted on checking the enemy Commander; when only 1 combat piece remains (excluding Commander & HQ); or when only Commander + 1 solitary HQ remain.'}
+                    {gameRuleText.hero[lang]}
                   </li>
                   <li>
                     {lang === 'vi'
@@ -2364,9 +2047,7 @@ export const App: React.FC = () => {
                       : 'Delayed Solitary-HQ Promotion: 2 HQs are never promoted. If only 1 HQ + Commander sheltered inside remain, HQ stays unpromoted until Commander exits (its only legal move), promoting the sole HQ to Hero the instant Commander steps out.'}
                   </li>
                   <li>
-                    {lang === 'vi'
-                      ? 'Quyền năng vượt trội: Tăng 1 đoạn tầm đi và ăn; được bổ sung các đường chéo; Máy bay Anh hùng miễn nhiễm phòng không; mọi quân (kể cả Bộ binh, Dân quân, Tăng, Pháo, Công binh, Tư lệnh...) đều có thể tấn công Máy bay!'
-                      : 'Heroic traits: +1 step move/capture range; gains diagonals; Hero Aircraft ignores AA; and EVERY piece type can attack Aircraft!'}
+                    {gameRuleText.heroRange[lang]}
                   </li>
                 </ul>
               </div>
@@ -2397,7 +2078,7 @@ export const App: React.FC = () => {
                     </td>
                     <td>{lang === 'vi' ? 'Ngang/dọc không hạn chế (bị cản)' : 'Orthogonal unlimited (blocked)'}</td>
                     <td>{lang === 'vi' ? 'Ngang/dọc 1 đoạn (thế chỗ @ hoặc _@_)' : 'Orthogonal 1 step (@ or _@_)'}</td>
-                    <td>{lang === 'vi' ? 'Mọi quân địch (kể cả Máy bay) và tàu ven bờ (cấm tự sát).' : 'All enemy pieces (incl. Aircraft) & coastal ships (no self-check).'}</td>
+                    <td>{gameRuleText.cmdTargets[lang]}</td>
                     <td>{lang === 'vi' ? 'Tự qua sông sâu được. Cấm lên phương tiện hay dừng xe/tàu/máy bay cõng trên đường nhìn Tư lệnh địch.' : 'Crosses deep river. Cannot board or halt inside mobile carrier on enemy Commander LOS.'}</td>
                   </tr>
                   <tr>
@@ -2405,8 +2086,8 @@ export const App: React.FC = () => {
                       <span style={{ color: 'var(--text-secondary)' }}>S</span>
                       {lang === 'vi' ? 'Sở chỉ huy (S)' : 'Headquarters (S)'}
                     </td>
-                    <td>{lang === 'vi' ? 'Cố định (Anh hùng: 8 hướng 1–2 đoạn)' : 'Stationary (Hero: 8-dir 1–2 steps)'}</td>
-                    <td>{lang === 'vi' ? 'Thường: không ăn. Anh hùng: 8 hướng 1–2 đoạn' : 'Regular: none. Hero: 8-dir 1–2 steps'}</td>
+                    <td>{gameRuleText.hqMove[lang]}</td>
+                    <td>{gameRuleText.hqAttack[lang]}</td>
                     <td>{lang === 'vi' ? 'Thường che chắn Tư lệnh. Anh hùng chiến đấu như Bộ binh Anh hùng.' : 'Regular shelters Commander. Hero fights like Hero Infantry.'}</td>
                     <td>{lang === 'vi' ? 'Chỉ Sở chỉ huy duy nhất mới phong Anh hùng (phong trễ nếu Tư lệnh đang núp).' : 'Only sole HQ promotes to Hero (delayed while Commander is inside).'}</td>
                   </tr>
@@ -2438,7 +2119,7 @@ export const App: React.FC = () => {
                     <td>{lang === 'vi' ? 'Ngang/dọc 1–2 đoạn (bị cản ở đoạn 1)' : 'Orthogonal 1–2 steps (blocked)'}</td>
                     <td>{lang === 'vi' ? 'Ngang/dọc 1–2 đoạn (thế chỗ @)' : 'Orthogonal 1–2 steps (@)'}</td>
                     <td>{lang === 'vi' ? 'Quân đất, Máy bay. Bắn tàu biển tại chỗ (_@_).' : 'Ground units, Aircraft. Fires at sea ships in-place (_@_).'}</td>
-                    <td>{lang === 'vi' ? 'Không tự qua sông sâu (trừ ngầm đá). Cõng tối đa 2 bộ binh.' : 'No deep river alone (except fords). Transports up to 2 infantry.'}</td>
+                    <td>{gameRuleText.tankRiver[lang]}</td>
                   </tr>
                   <tr>
                     <td className={styles.rulesPieceName}>
@@ -2495,7 +2176,7 @@ export const App: React.FC = () => {
                       <span style={{ color: 'var(--team-blue)' }}>H</span>
                       {lang === 'vi' ? 'Hải quân (H)' : 'Navy (H)'}
                     </td>
-                    <td>{lang === 'vi' ? '8 hướng 1–4 đoạn (vượt qua quân ta trên bờ biển/bờ sông)' : 'All 8 directions 1–4 steps (passes friendly shore units)'}</td>
+                    <td>{gameRuleText.navyPass[lang]}</td>
                     <td>{lang === 'vi' ? 'Diệt hạm 4 đoạn, pháo hạm 3 đoạn, cao xạ 1 đoạn (AH: +1)' : 'Ships 4, naval gun into land 3, AA 1 (Hero: +1)'}</td>
                     <td>{lang === 'vi' ? 'Tàu địch, Máy bay (1đ), và bắn Pháo hạm vào đất liền qua vật cản trong 3đ (AH: 4đ).' : 'Enemy ships, Aircraft (1), and bombards inland over obstacles within 3 steps (Hero: 4).'}</td>
                     <td>{lang === 'vi' ? 'Chỉ đi trên Biển (X: 0..2) và Sông (Y: 5..6). Không cắt góc đất liền, tránh 2 ngầm đá.' : 'Operates in Sea (X: 0..2) & River (Y: 5..6), avoiding land corners & stone fords.'}</td>
@@ -2586,9 +2267,9 @@ export const App: React.FC = () => {
           if (confirmModalType === 'NEW_GAME') {
             handleResetBoard();
           } else if (confirmModalType === 'RESIGN') {
-            handleConfirmResign();
+            finishGame('RESIGN');
           } else if (confirmModalType === 'DRAW') {
-            handleConfirmDraw();
+            finishGame('DRAW');
           }
         }}
         onCancel={() => setConfirmModalType(null)}

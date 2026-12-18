@@ -74,6 +74,12 @@ def execute_action(game_id: str, request: ActionRequest) -> ActionResponse:
         )
 
     try:
+        if request.action_id is not None:
+            match = next((a for a in state.legal_actions if a.action_id == request.action_id), None)
+            if not match or (match.piece_id, match.action_type, match.to_pos, match.target_piece_id, match.carry_cargo) != (
+                request.piece_id, request.action_type, request.to_pos, request.target_piece_id, request.carry_cargo
+            ):
+                raise ValueError("Hành động không khớp danh sách nước hợp lệ của ván.")
         next_state, event = default_engine_adapter.apply_action(state, request)
         session_store.save(next_state)
         return ActionResponse(
@@ -99,78 +105,19 @@ def end_turn(game_id: str, request: EndTurnRequest) -> GameState:
         )
 
     from ..models.common import Position
-    from ..models.enums import ActionType, GameStatus, PieceType, Side, TerminationReason, TurnPhase
-    from ..models.game import GameResultDTO
-    from ..services.engine_adapter import is_commander_in_check
+    from ..models.enums import ActionType, TurnPhase
 
-    if state.turn_phase == TurnPhase.STACK_ACTIVE:
-        try:
-            end_req = ActionRequest(
-                action_type=ActionType.END_TURN,
-                piece_id="COMPOUND",
-                to_pos=state.compound_origin or Position(x=0, y=0),
-                target_piece_id=None,
-                state_version=state.state_version,
-                is_compound_action=False,
-            )
-            next_state, _ = default_engine_adapter.apply_action(state, end_req)
-            session_store.save(next_state)
-            return next_state
-        except ValueError:
-            pass
-
-    if state.mode.value == "HUMAN_VS_AI" and state.turn_phase != TurnPhase.STACK_ACTIVE:
-        player_side = state.player_side or Side.RED
-        ai_side = Side.BLUE if player_side == Side.RED else Side.RED
-        if state.side_to_move == ai_side:
-            # Đã là lượt của AI trong HUMAN_VS_AI, không lật ngược lại lượt của người chơi
-            return state
-
-    actor_side = state.side_to_move
-    next_side = Side.BLUE if actor_side == Side.RED else Side.RED
-    next_state = state.model_copy(
-        update={
-            "side_to_move": next_side,
-            "turn_index": state.turn_index + (1 if actor_side == Side.BLUE else 0),
-            "action_index": 1,
-            "turn_phase": TurnPhase.NORMAL,
-            "state_version": state.state_version + 1,
-            "can_end_turn": False,
-            "compound_origin": None,
-            "compound_member_ids": [],
-            "compound_moved_piece_ids": [],
-        }
-    )
-    next_state.legal_actions = default_engine_adapter.get_legal_actions(next_state)
-
-    enemy_has_cmd = any(
-        p.is_alive and p.side == next_side and p.type == PieceType.COMMANDER
-        for p in next_state.pieces
-    )
-    if enemy_has_cmd and len(next_state.legal_actions) == 0:
-        scores = dict(next_state.scores)
-        if is_commander_in_check(next_state.pieces, next_side):
-            scores[actor_side.value] = scores.get(actor_side.value, 0) + 50
-            result = GameResultDTO(
-                winner=actor_side.value,
-                reason=TerminationReason.CHECKMATE,
-                final_scores=scores,
-            )
-        else:
-            result = GameResultDTO(
-                winner="DRAW",
-                reason=TerminationReason.STALEMATE,
-                final_scores=scores,
-            )
-        next_state = next_state.model_copy(
-            update={
-                "status": GameStatus.GAME_OVER,
-                "side_to_move": actor_side,
-                "scores": scores,
-                "result": result,
-            }
-        )
-
+    if request.state_version != state.state_version:
+        raise HTTPException(status_code=409, detail={"code": "STATE_VERSION_MISMATCH", "message": "Phiên bản ván đã thay đổi."})
+    if state.turn_phase != TurnPhase.STACK_ACTIVE:
+        return state
+    try:
+        next_state, _ = default_engine_adapter.apply_action(state, ActionRequest(
+            action_type=ActionType.END_TURN, piece_id="COMPOUND",
+            to_pos=state.compound_origin or Position(x=0, y=0), state_version=request.state_version,
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail={"code": "ILLEGAL_ACTION", "message": str(exc)}) from exc
     session_store.save(next_state)
     return next_state
 
@@ -197,19 +144,8 @@ def ai_step(game_id: str, request: AiStepRequest) -> ActionResponse:
     if state.mode.value == "HUMAN_VS_AI":
         player_side = state.player_side or Side.RED
         ai_side = Side.BLUE if player_side == Side.RED else Side.RED
-        if state.side_to_move != ai_side and state.turn_phase != TurnPhase.STACK_ACTIVE:
-            state = state.model_copy(
-                update={
-                    "side_to_move": ai_side,
-                    "turn_phase": TurnPhase.NORMAL,
-                    "can_end_turn": False,
-                    "compound_origin": None,
-                    "compound_member_ids": [],
-                    "compound_moved_piece_ids": [],
-                }
-            )
-            state.legal_actions = default_engine_adapter.get_legal_actions(state)
-            session_store.save(state)
+        if state.side_to_move != ai_side:
+            raise HTTPException(status_code=409, detail={"code": "WRONG_TURN", "message": "Chưa đến lượt AI."})
     else:
         # AI_VS_AI hoặc khán giả
         ai_side = state.side_to_move

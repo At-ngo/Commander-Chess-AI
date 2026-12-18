@@ -43,6 +43,7 @@ from agents.evaluation import (
     side_tr_risk,
 )
 from agents.evaluation.material_table import CCHEF_BASE_POINTS
+from agents.evaluation.position import _side_position_and_control
 
 
 def _mk_state(pieces: list[Piece], current_player: Player = Player.RED, turn_number: int = 1) -> GameState:
@@ -265,6 +266,51 @@ def test_he07_he08_he09_he14_compound_turn_and_co() -> None:
 
     assert agent_co_on.select_action(s_combo, legal_0).metadata["co_enabled"] is True
     assert agent_co_off.select_action(s_combo, legal_0).metadata["co_enabled"] is False
+
+
+@pytest.mark.parametrize("weapon,heroic", [
+    (PieceType.ANTI_AIRCRAFT, False),
+    (PieceType.ANTI_AIRCRAFT, True),
+    (PieceType.MISSILE, False),
+    (PieceType.MISSILE, True),
+    (PieceType.ARTILLERY, False),
+])
+def test_dec029_cchef_grid_follows_engineer(weapon, heroic) -> None:
+    start, destination = (5, 4), (5, 5)
+    state = _mk_state([
+        Piece("red_engineer", PieceType.ENGINEER, Player.RED, start, cargo=["red_weapon"]),
+        Piece("red_weapon", weapon, Player.RED, None, carried_by="red_engineer", is_heroic=heroic),
+    ])
+    moved = apply_action(state, AtomicAction(ActionType.MOVE, "red_engineer", start, destination))
+    assert moved.accepted
+    for position, current in ((start, state), (destination, moved.state)):
+        context = EvalContext.from_state(current)
+        defended = rules.defended_positions(current, Player.RED)
+        danger = rules.aa_danger_positions(current, Player.RED)
+        assert context.defended_by[Player.RED] == defended
+        assert context.aa_danger_by[Player.RED] == danger
+        assert {(i // 11, i % 11) for i, flagged in enumerate(context.aa_danger_grid[Player.RED]) if flagged} == danger
+        assert bool(defended) == (weapon != PieceType.ARTILLERY)
+        assert (position in danger) == bool(defended)
+        assert position not in defended
+        assert not context.aa_danger_by[Player.BLUE]
+    if weapon != PieceType.ARTILLERY:
+        assert rules.defended_positions(state, Player.RED) != rules.defended_positions(moved.state, Player.RED)
+
+
+def test_dec029_carried_air_defense_contributes_position_control(monkeypatch) -> None:
+    state = _mk_state([
+        Piece("red_engineer", PieceType.ENGINEER, Player.RED, (5, 4), cargo=["red_aa"]),
+        Piece("red_aa", PieceType.ANTI_AIRCRAFT, Player.RED, None, carried_by="red_engineer"),
+    ])
+    context = EvalContext.from_state(state)
+    assert (5, 5) in context.defended_by[Player.RED]
+    score = _side_position_and_control(context, Player.RED)
+
+    # Keep the same context and pieces, and isolate the positional credit for the AA zone.
+    monkeypatch.setattr(rules, "_air_defense_origin", lambda *_: None)
+    without_coverage_credit = _side_position_and_control(context, Player.RED)
+    assert score - without_coverage_credit > 1.5  # Ford bonus plus terrain control.
 
 
 def test_he10_he11_stack_risk_and_aa_danger() -> None:
