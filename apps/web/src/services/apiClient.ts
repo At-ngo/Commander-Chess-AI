@@ -128,6 +128,7 @@ export const apiClient = {
   async executeAction(
     gameId: string,
     action: {
+      action_id?: string;
       action_type: ActionType;
       piece_id: string;
       to_pos: Position;

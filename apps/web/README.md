@@ -48,6 +48,7 @@ Yêu cầu:
 ## Quy tắc giao diện
 
 - Dùng API làm nguồn dữ liệu.
+- Bàn chơi hiển thị `legal_actions` của đúng phiên bản ván. Khi mất kết nối, dùng **Kết nối lại** để tải trạng thái phiên từ FastAPI. Bản giả lập không tiếp quản ván đang chơi.
 - Không tự tạo kết quả thắng thua để làm đẹp dashboard.
 - Hiển thị rõ trạng thái tải, lỗi và dữ liệu trống.
 - Phân biệt tác tử khả dụng và tác tử chưa triển khai.

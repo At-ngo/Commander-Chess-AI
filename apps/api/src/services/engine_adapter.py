@@ -312,28 +312,20 @@ def _get_unit_aa_zones(unit: PieceState) -> Set[Tuple[int, int]]:
     return zones
 
 
-def get_air_defense_zones(
-    target_side: Side,
-    pieces: List[PieceState],
-    exclude_piece_id: Optional[str] = None,
-    exclude_covering_pos: Optional[Tuple[int, int]] = None,
-) -> Set[Tuple[int, int]]:
-    zones: Set[Tuple[int, int]] = set()
-    aa_units = [
-        p for p in pieces
-        if p.is_alive and p.carried_by_id is None and p.side == target_side
-        and p.type in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
-        and (exclude_piece_id is None or p.piece_id != exclude_piece_id)
-    ]
-
-    for unit in aa_units:
-        unit_zones = _get_unit_aa_zones(unit)
-        if exclude_covering_pos is not None:
-            if (unit.position.x, unit.position.y) == exclude_covering_pos or exclude_covering_pos in unit_zones:
-                continue
-        zones.update(unit_zones)
-
-    return zones
+def _resolve_aa_unit(unit: PieceState, by_id: Dict[str, PieceState]) -> Optional[PieceState]:
+    """Trả về đơn vị phòng không đang kích hoạt theo DEC-029 (có tọa độ quy chiếu về Công binh nếu được chở)."""
+    if not unit.is_alive or unit.type not in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY):
+        return None
+    if unit.carried_by_id is None:
+        return unit
+    if unit.type == PieceType.NAVY:
+        return None
+    carrier = by_id.get(unit.carried_by_id)
+    if carrier is not None and carrier.is_alive and carrier.carried_by_id is None and carrier.type == PieceType.ENGINEER:
+        if (unit.position.x, unit.position.y) == (carrier.position.x, carrier.position.y):
+            return unit
+        return unit.model_copy(update={"position": Position(x=carrier.position.x, y=carrier.position.y)})
+    return None
 
 
 def get_transit_aa_units(
@@ -342,22 +334,41 @@ def get_transit_aa_units(
     exclude_piece_id: Optional[str] = None,
     exclude_covering_pos: Optional[Tuple[int, int]] = None,
 ) -> List[PieceState]:
+    by_id = {p.piece_id: p for p in pieces if p.is_alive}
     units: List[PieceState] = []
     for p in pieces:
-        if (
-            not p.is_alive
-            or p.carried_by_id is not None
-            or p.side != target_side
-            or p.type not in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
-        ):
+        if p.side != target_side:
             continue
-        if exclude_piece_id is not None and p.piece_id == exclude_piece_id:
+        if exclude_piece_id is not None and (p.piece_id == exclude_piece_id or p.carried_by_id == exclude_piece_id):
+            continue
+        resolved = _resolve_aa_unit(p, by_id)
+        if resolved is None:
             continue
         if exclude_covering_pos is not None:
-            if (p.position.x, p.position.y) == exclude_covering_pos or exclude_covering_pos in _get_unit_aa_zones(p):
+            if (
+                (resolved.position.x, resolved.position.y) == exclude_covering_pos
+                or exclude_covering_pos in _get_unit_aa_zones(resolved)
+            ):
                 continue
-        units.append(p)
+        units.append(resolved)
     return units
+
+
+def get_air_defense_zones(
+    target_side: Side,
+    pieces: List[PieceState],
+    exclude_piece_id: Optional[str] = None,
+    exclude_covering_pos: Optional[Tuple[int, int]] = None,
+) -> Set[Tuple[int, int]]:
+    zones: Set[Tuple[int, int]] = set()
+    for unit in get_transit_aa_units(
+        target_side,
+        pieces,
+        exclude_piece_id=exclude_piece_id,
+        exclude_covering_pos=exclude_covering_pos,
+    ):
+        zones.update(_get_unit_aa_zones(unit))
+    return zones
 
 
 def is_aircraft_transit_blocked_by_aa(
@@ -395,10 +406,8 @@ def is_aircraft_escape_transit_blocked_by_aa(
     """Kiểm tra giao điểm trung gian trên đường bay của Máy bay có bị phòng không địch bắn hạ hay không.
 
     - Bỏ qua đơn vị phòng không là mục tiêu bị tấn công trực tiếp hoặc đang phủ ô đích (1 đổi 1 tại đích).
-    - Nếu Máy bay xuất phát đã đứng sẵn trong vành đai lửa của một đơn vị phòng không (do đối phương áp sát lượt trước),
-      Máy bay được thoát ra ngoài vùng phủ của chính đơn vị đó miễn không bay xuyên qua tọa độ đứng của đơn vị đó.
+    - Khi rút khỏi vùng vừa áp sát, chỉ bỏ qua điểm xuất phát.
     """
-    start_tup = (from_pos.x, from_pos.y)
     end_tup = (to_pos.x, to_pos.y)
     step_x = 1 if to_pos.x > from_pos.x else (-1 if to_pos.x < from_pos.x else 0)
     step_y = 1 if to_pos.y > from_pos.y else (-1 if to_pos.y < from_pos.y else 0)
@@ -407,23 +416,10 @@ def is_aircraft_escape_transit_blocked_by_aa(
         return False
 
     inter_points = [(from_pos.x + step_x * s, from_pos.y + step_y * s) for s in range(1, total_steps)]
-    for u in pieces:
-        if (
-            not u.is_alive
-            or u.carried_by_id is not None
-            or u.side != enemy_side
-            or u.type not in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
-        ):
-            continue
-        if exclude_piece_id is not None and u.piece_id == exclude_piece_id:
-            continue
+    for u in get_transit_aa_units(enemy_side, pieces, exclude_piece_id=exclude_piece_id):
         u_pos = (u.position.x, u.position.y)
         u_zones = _get_unit_aa_zones(u)
         if is_capture_like and (end_tup == u_pos or end_tup in u_zones):
-            continue
-        if start_tup == u_pos or start_tup in u_zones:
-            if any(pt == u_pos for pt in inter_points):
-                return True
             continue
         if any(pt == u_pos or pt in u_zones for pt in inter_points):
             return True
@@ -785,11 +781,7 @@ def simulate_action(action: LegalAction, pieces: List[PieceState]) -> List[Piece
     actor_origin = get_root_carrier(actor, pieces).position
     enemy_side = Side.BLUE if actor.side == Side.RED else Side.RED
     enemy_aa_zones = get_air_defense_zones(enemy_side, pieces)
-    enemy_aa_units = [
-        p for p in pieces
-        if p.is_alive and p.carried_by_id is None and p.side == enemy_side
-        and p.type in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
-    ]
+    enemy_aa_units = get_transit_aa_units(enemy_side, pieces)
     is_actor_aircraft = actor.type == PieceType.AIRCRAFT and not actor.is_hero
     is_capture_like = action.action_type in (ActionType.CAPTURE_REPLACE, ActionType.CAPTURE_STAND)
     transit_in_aa = (
@@ -1840,10 +1832,7 @@ class MockEngineAdapter(BaseEngineAdapter):
         enemy_side = Side.BLUE if actor_side == Side.RED else Side.RED
         aa_zones = get_air_defense_zones(enemy_side, pieces)
         aa_positions = aa_zones | {
-            (p.position.x, p.position.y)
-            for p in pieces
-            if p.is_alive and p.carried_by_id is None and p.side == enemy_side
-            and p.type in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
+            (p.position.x, p.position.y) for p in get_transit_aa_units(enemy_side, pieces)
         }
         stranded = [
             p for p in pieces
@@ -2008,11 +1997,7 @@ class MockEngineAdapter(BaseEngineAdapter):
 
         enemy_side = Side.BLUE if actor.side == Side.RED else Side.RED
         enemy_aa_zones = get_air_defense_zones(enemy_side, state.pieces)
-        enemy_aa_units = [
-            p for p in state.pieces
-            if p.is_alive and p.carried_by_id is None and p.side == enemy_side
-            and p.type in (PieceType.ANTI_AIR, PieceType.MISSILE, PieceType.NAVY)
-        ]
+        enemy_aa_units = get_transit_aa_units(enemy_side, state.pieces)
         target = next((p for p in state.pieces if p.piece_id == request.target_piece_id and p.is_alive), None) if request.target_piece_id else None
         is_actor_aircraft = actor.type == PieceType.AIRCRAFT and not actor.is_hero
         is_capture_like = request.action_type in (ActionType.CAPTURE_REPLACE, ActionType.CAPTURE_STAND)
@@ -2425,8 +2410,8 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
             )
             state.legal_actions = self.get_legal_actions(state)
             return state
-        except Exception:
-            return self.fallback.create_initial_state(game_id, mode)
+        except ImportError as exc:
+            raise RuntimeError("Commander Chess engine unavailable") from exc
 
     def _to_pkg_state(self, state: GameState):
         from commander_game_engine.board import Board
@@ -2489,11 +2474,27 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
             scores=scores,
         )
 
+    @staticmethod
+    def _serialize_pieces(state: GameState, engine_state) -> List[PieceState]:
+        from commander_game_engine import rules
+        pieces = []
+        for previous in state.pieces:
+            piece = engine_state.pieces.get(previous.piece_id)
+            if piece is None:
+                pieces.append(previous.model_copy(update={"is_alive": False, "carried_by_id": None, "carrying_piece_ids": []}))
+                continue
+            y, x = rules._origin(engine_state, piece)
+            pieces.append(previous.model_copy(update={
+                "position": Position(x=x, y=y), "is_alive": True, "is_hero": piece.is_heroic,
+                "carried_by_id": piece.carried_by, "carrying_piece_ids": list(piece.cargo),
+            }))
+        return pieces
+
     def get_legal_actions(self, state: GameState) -> List[LegalAction]:
         if state.status == GameStatus.GAME_OVER:
             return []
         if state.turn_phase == TurnPhase.STACK_ACTIVE and not state.compound_member_ids:
-            return self.fallback.get_legal_actions(state)
+            raise ValueError("Incomplete engine compound state")
 
         try:
             from commander_game_engine.move_generator import generate_legal_actions as generate_pkg_actions
@@ -2572,6 +2573,17 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 elif act.action_type == PkgActionType.BOARD:
                     tag = "b"
 
+                if actor.type == PieceType.AIRCRAFT and not actor.is_hero:
+                    from commander_game_engine.engine import EngineEventType, preview_action
+                    preview = preview_action(pkg_state, act)
+                    for outcome in preview.events:
+                        if outcome.piece_id != actor.piece_id:
+                            continue
+                        if outcome.event_type == EngineEventType.AIR_SHOT_DOWN:
+                            notation = f'{sym} [{from_y} ; {from_x}] @" [{to_y} ; {to_x}]'
+                        elif outcome.event_type == EngineEventType.AIR_EXCHANGE:
+                            notation = f"{sym} [{from_y} ; {from_x}] >< {target_sym} [{to_y} ; {to_x}]"
+
                 actions.append(
                     LegalAction(
                         action_id=f"a_{tag}_{act.piece_id}_{to_x}_{to_y}_{api_type.value}",
@@ -2587,14 +2599,14 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 )
 
             return actions
-        except Exception:
-            return self.fallback.get_legal_actions(state)
+        except ImportError as exc:
+            raise RuntimeError("Commander Chess engine unavailable") from exc
 
     def apply_action(self, state: GameState, request: ActionRequest) -> Tuple[GameState, GameEvent]:
         if request.state_version != state.state_version:
             raise ValueError(f"State version mismatch: expected {state.state_version}, got {request.state_version}")
         if state.turn_phase == TurnPhase.STACK_ACTIVE and not state.compound_member_ids:
-            return self.fallback.apply_action(state, request)
+            raise ValueError("Incomplete engine compound state")
 
         try:
             from commander_game_engine.actions import (
@@ -2660,7 +2672,7 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                         "BLUE": res.state.scores.get(PkgPlayer.BLUE, 0),
                     },
                     remaining_time_ms=state.remaining_time_ms,
-                    pieces=state.pieces,
+                    pieces=self._serialize_pieces(state, res.state),
                     legal_actions=[],
                     can_end_turn=False,
                     compound_origin=None,
@@ -2684,18 +2696,6 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 if request.target_piece_id
                 else None
             )
-
-            # Bảo toàn tương thích legacy test khi caller gửi `is_compound_action=True` trên nước đi đơn / mang cả cụm
-            is_native_compound_trigger = (
-                actor.carried_by_id is not None
-                or (
-                    actor.type != PieceType.HEADQUARTERS
-                    and bool(actor.carrying_piece_ids)
-                    and (request.action_type == ActionType.CAPTURE_STAND or not request.carry_cargo)
-                )
-            )
-            if request.is_compound_action and state.turn_phase == TurnPhase.NORMAL and not is_native_compound_trigger:
-                return self.fallback.apply_action(state, request)
 
             pkg_state = self._to_pkg_state(state)
             actor_origin = get_root_carrier(actor, state.pieces).position
@@ -2730,67 +2730,23 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 )
                 is_carrier_pickup = False
             elif request.action_type == ActionType.BOARD:
-                is_carrier_pickup = (
-                    target_piece is not None
-                    and actor.carried_by_id is None
-                    and target_piece.carried_by_id is None
-                    and can_board_carrier(passenger=target_piece, carrier=actor, pieces=state.pieces)
-                )
-                if is_carrier_pickup:
-                    pkg_action = PkgAtomicAction(
-                        action_type=PkgActionType.PICKUP,
-                        piece_id=request.piece_id,
-                        start=(actor_origin.y, actor_origin.x),
-                        end=(request.to_pos.y, request.to_pos.x),
-                        target_piece_id=request.target_piece_id,
-                        passenger_id=request.target_piece_id,
-                    )
-                else:
-                    pkg_action = PkgAtomicAction(
-                        action_type=PkgActionType.BOARD,
-                        piece_id=request.piece_id,
-                        start=(actor_origin.y, actor_origin.x),
-                        end=(request.to_pos.y, request.to_pos.x),
-                        target_piece_id=request.target_piece_id,
-                        carrier_id=request.target_piece_id,
-                    )
+                from commander_game_engine.move_generator import generate_piece_actions
+                pkg_action = next((candidate for candidate in generate_piece_actions(pkg_state, actor.piece_id)
+                                   if candidate.action_type in (PkgActionType.BOARD, PkgActionType.PICKUP)
+                                   and candidate.end == (request.to_pos.y, request.to_pos.x)
+                                   and (request.target_piece_id is None or candidate.target_piece_id == request.target_piece_id)), None)
+                if pkg_action is None:
+                    raise ValueError("Không có nước lên hoặc đón quân hợp lệ tại đích.")
+                is_carrier_pickup = pkg_action.action_type == PkgActionType.PICKUP
+                target_piece = next(p for p in state.pieces if p.piece_id == pkg_action.target_piece_id)
             else:
-                return self.fallback.apply_action(state, request)
+                raise ValueError("Unsupported engine action")
 
             res = apply_pkg_action(pkg_state, pkg_action)
             if not res.accepted:
-                if res.verdict.code.value != "unsupported":
-                    raise ValueError(res.verdict.reason or "Hành động bất hợp lệ theo luật engine")
-                return self.fallback.apply_action(state, request)
+                raise ValueError(res.verdict.reason or "Hành động bất hợp lệ theo luật engine")
 
-            def _pkg_root_pos(pid: str) -> Tuple[int, int]:
-                pos = pkg_rules._origin(res.state, res.state.pieces[pid])
-                return pos if pos is not None else (0, 0)
-
-            new_pieces: List[PieceState] = []
-            for p in state.pieces:
-                if p.piece_id not in res.state.pieces:
-                    new_pieces.append(p.model_copy(update={"is_alive": False, "carried_by_id": None, "carrying_piece_ids": []}))
-                else:
-                    pkg_p = res.state.pieces[p.piece_id]
-                    rpos = _pkg_root_pos(p.piece_id)
-                    new_pieces.append(
-                        p.model_copy(
-                            update={
-                                "position": Position(x=rpos[1], y=rpos[0]),
-                                "is_alive": True,
-                                "is_hero": pkg_p.is_heroic,
-                                "carried_by_id": pkg_p.carried_by,
-                                "carrying_piece_ids": list(pkg_p.cargo),
-                            }
-                        )
-                    )
-
-            for p in new_pieces:
-                p.carrying_piece_ids = [
-                    other.piece_id for other in new_pieces
-                    if other.is_alive and other.carried_by_id == p.piece_id
-                ]
+            new_pieces = self._serialize_pieces(state, res.state)
 
             actor_sym = PIECE_NOTATION_SYMBOL.get(actor.type, "B")
             from_not = f"[{actor_origin.y} ; {actor_origin.x}]"
@@ -2808,26 +2764,16 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
             deferred_shot_down_evts = [
                 e for e in res.events if e.event_type == PkgEventType.AIR_SHOT_DOWN and e.piece_id != actor.piece_id
             ]
-            enemy_side_actor = Side.BLUE if actor.side == Side.RED else Side.RED
 
-            enemy_cmd = next(
-                (p for p in new_pieces if p.is_alive and p.side == enemy_side_actor and p.type == PieceType.COMMANDER),
-                None,
-            )
-            actor_after = next((p for p in new_pieces if p.is_alive and p.piece_id == actor.piece_id), None)
-            actor_checked_commander = False
+            from commander_game_engine.game_state import Player
+            enemy = Player.BLUE if actor.side == Side.RED else Player.RED
+            gives_check = pkg_rules.is_commander_in_check(res.state, enemy)
             actor_was_promoted = any(
                 e.event_type == PkgEventType.HERO_PROMOTED
                 and e.piece_id == actor.piece_id
                 and "chiếu" in e.detail
                 for e in res.events
             )
-            if enemy_cmd and actor_after and is_commander_in_check(new_pieces, enemy_side_actor):
-                cmd_root_pos = get_root_carrier(enemy_cmd, new_pieces).position
-                piece_map_after = {(p.position.x, p.position.y): p for p in new_pieces if p.is_alive and p.carried_by_id is None}
-                if _piece_threatens_square(new_pieces, actor_after, cmd_root_pos.x, cmd_root_pos.y, piece_map_after):
-                    actor_checked_commander = True
-
             if has_air_exchange:
                 target_sym = PIECE_NOTATION_SYMBOL.get(target_piece.type, "B") if target_piece else "B"
                 notation = f"{actor_sym} {from_not} >< {target_sym} {to_not}"
@@ -2862,10 +2808,10 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 if burned_notes:
                     notation = f"{notation} ; {' ; '.join(burned_notes)}"
 
-            if actor_checked_commander:
+            if gives_check:
                 if ">" not in notation:
                     notation = f"{notation} > **{actor_sym}**" if actor_was_promoted else f"{notation} >"
-                if evt_type == EventType.PIECE_MOVED:
+                if actor_was_promoted and evt_type == EventType.PIECE_MOVED:
                     evt_type = EventType.HERO_PROMOTION
 
             if res.terminal_reason == "CHECKMATE":
@@ -2881,7 +2827,7 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
                 details={
                     "action_type": request.action_type.value,
                     "carry_cargo": bool(request.carry_cargo),
-                    "is_check": actor_checked_commander or res.terminal_reason == "CHECKMATE",
+                    "is_check": gives_check or res.terminal_reason == "CHECKMATE",
                     "hero_promoted": actor_was_promoted,
                     "is_checkmate": res.terminal_reason == "CHECKMATE",
                     "is_stalemate": res.terminal_reason == "STALEMATE",
@@ -2971,8 +2917,8 @@ class AuthoritativeEngineAdapter(BaseEngineAdapter):
             return next_state, event
         except ValueError:
             raise
-        except Exception:
-            return self.fallback.apply_action(state, request)
+        except ImportError as exc:
+            raise RuntimeError("Commander Chess engine unavailable") from exc
 
     def resign(self, state: GameState, side: Side) -> GameState:
         return self.fallback.resign(state, side)

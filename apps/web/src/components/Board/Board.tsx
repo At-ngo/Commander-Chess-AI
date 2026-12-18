@@ -6,8 +6,9 @@ import {
   PIECE_ENGLISH_NAMES,
   PIECE_VIETNAMESE_NAMES,
 } from '../../utils/assets';
-import { getAirDefenseZones, getAllCarriedPieceIds } from '../../services/mockGameService';
+import { getAirDefenseUnits, getAirDefenseZones, getAllCarriedPieceIds } from '../../services/mockGameService';
 import { Language } from '../../i18n';
+import { gameRuleText } from '../../i18n/gameRules';
 import styles from './Board.module.css';
 
 interface BoardProps {
@@ -55,13 +56,7 @@ export const Board: React.FC<BoardProps> = ({
 
   const enemyAaRings = useMemo(() => {
     if (!isAircraftSelected || !enemySide) return [];
-    const aaUnits = pieces.filter(
-      (p) =>
-        p.is_alive &&
-        !p.carried_by_id &&
-        p.side === enemySide &&
-        (p.type === 'ANTI_AIR' || p.type === 'MISSILE' || p.type === 'NAVY')
-    );
+    const aaUnits = getAirDefenseUnits(enemySide, pieces);
 
     return aaUnits.map((unit) => {
       const center = boardToSvgPoint(unit.position, flipped);
@@ -414,6 +409,7 @@ export const Board: React.FC<BoardProps> = ({
           return (
             <g
               key={piece.piece_id}
+              data-piece-id={piece.piece_id}
               className={`${styles.pieceGroup} ${isBlockedByActiveCompound ? styles.pieceGroupBlocked : ''}`}
               onClick={() => {
                 if (isBlockedByActiveCompound) return;
@@ -580,13 +576,11 @@ export const Board: React.FC<BoardProps> = ({
                 {acts.map((act, idx) => {
                   const offsetX = idx === 0 ? -16 : 16;
                   const isStand = act.action_type === 'CAPTURE_STAND';
-                  const isHazard =
-                    act.description.includes('1 đổi 1') ||
-                    act.description.includes('bắn hạ') ||
-                    act.description.includes('⚠️');
+                  const isHazard = act.notation.includes('@"') || act.notation.includes('><');
                   return (
                     <g
                       key={act.action_id}
+                      data-action-id={act.action_id}
                       className={styles.actionTargetGroup}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -618,14 +612,13 @@ export const Board: React.FC<BoardProps> = ({
             action.action_type === 'CAPTURE_REPLACE' ||
             action.action_type === 'CAPTURE_STAND';
           const isBoard = action.action_type === 'BOARD';
-          const isHazardAction =
-            action.description.includes('bắn hạ') ||
-            action.description.includes('1 đổi 1') ||
-            action.description.includes('⚠️');
+          const shotDown = action.notation.includes('@"');
+          const isHazardAction = shotDown || action.notation.includes('><');
 
           return (
             <g
               key={action.action_id}
+              data-action-id={action.action_id}
               className={styles.actionTargetGroup}
               onClick={(e) => {
                 e.stopPropagation();
@@ -647,10 +640,7 @@ export const Board: React.FC<BoardProps> = ({
                   </circle>
                   {isHazardAction && (
                     <text x={0} y={-HIT_RADIUS - 2} className={styles.hazardActionText}>
-                      {action.description.includes('không ăn được') ||
-                      action.description.includes('bắn hạ')
-                        ? '⚠️ Bị bắn hạ'
-                        : '⚠️ 1 đổi 1'}
+                      {shotDown ? gameRuleText.shotDown[lang] : gameRuleText.trade[lang]}
                     </text>
                   )}
                 </g>
@@ -679,7 +669,7 @@ export const Board: React.FC<BoardProps> = ({
                   </circle>
                   {isHazardAction && (
                     <text x={0} y={-16} className={styles.hazardActionText}>
-                      ⚠️ Bị diệt
+                      {gameRuleText.shotDown[lang]}
                     </text>
                   )}
                 </>

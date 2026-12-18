@@ -304,25 +304,27 @@ function getUnitAaDangerZoneMap(unit: PieceState): Map<string, { x: number; y: n
  * bỏ qua quân bị tấn công trực tiếp (excludePieceId) và quân mà vành đai lửa của nó
  * đã bao phủ ô đích (excludeCoveringPos — giao chiến trực tiếp trong vành đai lửa là 1 đổi 1).
  */
-function getTransitAaUnits(
+export function getAirDefenseUnits(
   targetSide: 'RED' | 'BLUE',
   allPieces: PieceState[],
   excludePieceId?: string | null,
   excludeCoveringPos?: Position | null
 ): PieceState[] {
   const coveringKey = excludeCoveringPos ? `${excludeCoveringPos.x},${excludeCoveringPos.y}` : null;
-  return allPieces.filter((p) => {
+  return allPieces.flatMap((p) => {
     if (
       !p.is_alive ||
-      p.carried_by_id ||
       p.side !== targetSide ||
       (p.type !== 'ANTI_AIR' && p.type !== 'MISSILE' && p.type !== 'NAVY')
     ) {
-      return false;
+      return [];
     }
-    if (excludePieceId && p.piece_id === excludePieceId) return false;
-    if (coveringKey && getUnitAaDangerZoneMap(p).has(coveringKey)) return false;
-    return true;
+    if (p.piece_id === excludePieceId) return [];
+    const carrier = p.carried_by_id && allPieces.find((piece) => piece.piece_id === p.carried_by_id);
+    if (p.carried_by_id && (!carrier || !carrier.is_alive || carrier.type !== 'ENGINEER' || p.type === 'NAVY')) return [];
+    const unit = carrier ? { ...p, position: carrier.position } : p;
+    if (coveringKey && getUnitAaDangerZoneMap(unit).has(coveringKey)) return [];
+    return [unit];
   });
 }
 
@@ -336,7 +338,7 @@ export function getAirDefenseZones(
   excludePieceId?: string | null,
   excludeCoveringPos?: Position | null
 ): { x: number; y: number }[] {
-  const aaUnits = getTransitAaUnits(targetSide, allPieces, excludePieceId, excludeCoveringPos);
+  const aaUnits = getAirDefenseUnits(targetSide, allPieces, excludePieceId, excludeCoveringPos);
   const zoneMap = new Map<string, { x: number; y: number }>();
 
   for (const unit of aaUnits) {
@@ -410,16 +412,7 @@ export function isAircraftEscapeTransitInterceptedByAa(
 
   const startKey = `${fromPos.x},${fromPos.y}`;
   const endKey = `${toPos.x},${toPos.y}`;
-  for (const unit of allPieces) {
-    if (
-      !unit.is_alive ||
-      unit.carried_by_id ||
-      unit.side !== enemySide ||
-      (unit.type !== 'ANTI_AIR' && unit.type !== 'MISSILE' && unit.type !== 'NAVY')
-    ) {
-      continue;
-    }
-    if (excludePieceId && unit.piece_id === excludePieceId) continue;
+  for (const unit of getAirDefenseUnits(enemySide, allPieces, excludePieceId)) {
     const uKey = `${unit.position.x},${unit.position.y}`;
     const uMap = getUnitAaDangerZoneMap(unit);
     if (isCaptureLike && (endKey === uKey || uMap.has(endKey))) continue;

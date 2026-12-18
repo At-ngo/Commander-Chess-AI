@@ -125,7 +125,7 @@ export const pieceGuides: Record<PieceType, [string, string]> = {
     'Moves on sea, shoreline and river routes allowed by terrain. Can attack ships, bombard inland, provide air defense, and carry passengers.',
   ],
   HEADQUARTERS: [
-    'Sở chỉ huy thường cố định và che chở Tư lệnh sau khi vào an toàn. Sở chỉ huy Anh hùng có thể đi và ăn tối đa hai đoạn.',
-    'Ordinary headquarters stays in place and shelters the commander after safe entry. Heroic headquarters can move and capture up to two intersections.',
+    'Sở chỉ huy thường cố định và che chở Tư lệnh sau khi vào an toàn. Sở chỉ huy Anh hùng đi và ăn tối đa hai đoạn thẳng hoặc một đoạn chéo.',
+    'Ordinary headquarters stays in place and shelters the commander after safe entry. Heroic headquarters can move and capture up to two steps orthogonally or one diagonally.',
   ],
 };

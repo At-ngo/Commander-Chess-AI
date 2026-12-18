@@ -88,10 +88,10 @@ def test_compound_action_turn_management(client):
     action_res = client.post(f"/api/v1/games/{game_id}/actions", json=action_payload)
     assert action_res.status_code == 200
     res_data = action_res.json()
-    # Khi is_compound_action=True, side_to_move vẫn là RED và turn_phase là STACK_ACTIVE
-    assert res_data["game_state"]["side_to_move"] == "RED"
-    assert res_data["game_state"]["turn_phase"] == "STACK_ACTIVE"
-    assert res_data["game_state"]["can_end_turn"] is True
+    # A client flag cannot manufacture a second action after a regular move.
+    assert res_data["game_state"]["side_to_move"] == "BLUE"
+    assert res_data["game_state"]["turn_phase"] == "NORMAL"
+    assert res_data["game_state"]["can_end_turn"] is False
 
     # Kết thúc lượt tổ hợp bằng end-turn
     end_res = client.post(f"/api/v1/games/{game_id}/end-turn", json={"state_version": res_data["state_version"]})

@@ -7,7 +7,6 @@ import {
   PIECE_VIETNAMESE_NAMES,
 } from '../../utils/assets';
 import {
-  canCarrierLeaveCargoBehind,
   getAllCarriedPieceIds,
   getRootCarrier,
 } from '../../services/mockGameService';
@@ -18,6 +17,7 @@ interface CompoundControlBarProps {
   selectedPieceId: string | null;
   activeCompound?: ActiveCompoundState | null;
   carryCargo?: boolean;
+  canLeaveCargo?: boolean;
   onToggleCarryCargo?: (carry: boolean) => void;
   onSelectPiece: (piece: PieceState) => void;
   onConfirmCompound?: () => void;
@@ -30,6 +30,7 @@ export const CompoundControlBar: React.FC<CompoundControlBarProps> = ({
   selectedPieceId,
   activeCompound,
   carryCargo = true,
+  canLeaveCargo = false,
   onToggleCarryCargo,
   onSelectPiece,
   onConfirmCompound,
@@ -45,11 +46,6 @@ export const CompoundControlBar: React.FC<CompoundControlBarProps> = ({
       selectedPiece.carrying_piece_ids.length > 0 &&
       selectedPiece.type !== 'HEADQUARTERS'
   );
-
-  const canCarrierLeave = useMemo(() => {
-    if (!selectedPiece || !isSelectedCarrierWithCargo) return true;
-    return canCarrierLeaveCargoBehind(selectedPiece, pieces);
-  }, [selectedPiece, isSelectedCarrierWithCargo, pieces]);
 
   const compoundCarrier = useMemo(() => {
     if (activeCompound) {
@@ -132,7 +128,7 @@ export const CompoundControlBar: React.FC<CompoundControlBarProps> = ({
             <input
               type="checkbox"
               checked={carryCargo}
-              disabled={!canCarrierLeave}
+              disabled={!canLeaveCargo}
               onChange={(e) => onToggleCarryCargo?.(e.target.checked)}
             />
             <span className={styles.cargoToggleText}>
@@ -145,16 +141,11 @@ export const CompoundControlBar: React.FC<CompoundControlBarProps> = ({
                 : 'Move solo (leave passengers at origin)'}
             </span>
           </label>
-          {!canCarrierLeave && (
+          {!canLeaveCargo && (
             <span
               className={styles.cargoWarningNotice}
-              title={
-                lang === 'vi'
-                  ? 'Quy tắc 2: Phương tiện chở 2 quân không thể chở lẫn nhau thì không thể tách lẻ bỏ lại cả hai!'
-                  : 'Rule 2: A carrier holding 2 pieces that cannot transport each other cannot depart alone!'
-              }
             >
-              ⚠️ {lang === 'vi' ? 'Bắt buộc cõng (Quy tắc 2)' : 'Must carry cargo (Rule 2)'}
+              ⚠️ {lang === 'vi' ? 'Không có nước tách lẻ hợp lệ' : 'No legal solo move'}
             </span>
           )}
         </div>
