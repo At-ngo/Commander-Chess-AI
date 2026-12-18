@@ -1,6 +1,7 @@
 # Commander Chess AI — Nền tảng Nghiên cứu & Trải nghiệm AI Cờ Tư Lệnh
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![C++](https://img.shields.io/badge/C%2B%2B-17-00599C.svg)](https://isocpp.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6.svg)](https://www.typescriptlang.org/)
@@ -25,7 +26,7 @@
 
 Dự án dựa trên các bản tổng hợp của người chơi và cuốn *Luật Cờ Tư lệnh* của Công ty TNHH EverJoy Publishing để xây dựng [đặc tả luật](docs/GAME_RULES.md). Các quy tắc được tái cấu trúc thành những điều kiện cụ thể để engine kiểm tra từng nước đi.
 
-`DEC-029` là mã phiên bản luật của dự án, được lưu trong cấu hình thực nghiệm và bộ dữ liệu. Mã này lấy theo [quyết định số 029 ngày 10/12/2026](docs/DECISIONS.md) về phòng không. Khi Công binh chở Cao xạ hoặc Tên lửa, quân được chở vẫn duy trì vành đai phòng không. Tâm vành đai di chuyển cùng Công binh, còn tầm phủ phụ thuộc vào quân được chở.
+`DEC-029` là mã phiên bản luật của dự án, được lưu trong cấu hình thực nghiệm và bộ dữ liệu. Mã này lấy theo [quyết định số 029 ngày 10/12/2026](docs/DECISIONS.md).
 
 ## Kết quả nghiên cứu
 
