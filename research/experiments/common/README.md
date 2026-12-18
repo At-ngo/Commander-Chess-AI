@@ -2,7 +2,7 @@
 
 ## Mục tiêu
 
-Cung cấp bộ cấu hình và các module Python dùng chung để mọi notebook thực nghiệm (`07`–`13`) tái sử dụng thống nhất, dễ bảo trì và tái lập được kết quả.
+Cung cấp bộ cấu hình và các module Python dùng chung để các notebook thực nghiệm chính 07–11 và các notebook nghiên cứu 08–11 tái sử dụng thống nhất, dễ bảo trì và tái lập được kết quả.
 
 ## Cấu trúc module
 
@@ -18,11 +18,13 @@ Cung cấp bộ cấu hình và các module Python dùng chung để mọi noteb
 | `metrics.py` | Win Rate, Score (`(wins + 0.5 * draws) / completed_games`), `pair_results.csv`, Wilson/Bootstrap CI, trung bình, p95, tách phe Đỏ/Xanh |
 | `statistics.py` | Wilson CI, Bootstrap CI, phân tích độ nhạy (`sensitivity_analysis`) |
 | `visualization.py` | Vẽ biểu đồ cột, W/D/L, phân phối lượt đi, đường độ nhạy, heatmap, ma trận đối đầu |
-| `data_logger.py` | Lưu `config.json`, `environment.json`, `moves.csv`, `games.csv`, `pair_results.csv`, `game_records/*.json` tại `research/results/` và tích hợp `wandb` (`research/runs/`) |
+| `data_logger.py` | Lưu `config.json`, `environment.json`, `moves.csv`, `games.csv`, `pair_results.csv`, bản ghi JSON trong `05_records/` tại `research/results/` và tích hợp `wandb` (`research/runs/`) |
 | `profiling.py` | Đo RAM, VRAM (nếu có CUDA), CPU và thời gian xử lý |
 | `reproducibility.py` | Thiết lập seed, ghi phiên bản Git/môi trường và cấu hình thực tế |
 
 ## Cách gọi nhanh trong notebook (`research/experiments/`)
+
+Project W&B của nhánh `rebuild` là `vietnamese-commander-chess-ai`, được khai báo trong `defaults.wandb_project` của [YAML dùng chung](experiment_config.yaml). Các notebook và lệnh kiểm tra cấu hình CLI nhận cùng tên project. Mặc định `tracking_enabled: true` bật đồng bộ W&B khi chạy notebook. Đặt `tracking_enabled: false` trong `defaults` để chỉ lưu trên máy. Bản ghi ván và CSV vẫn được lưu cục bộ.
 
 ```python
 from common.imports import *
@@ -45,3 +47,9 @@ set_global_seed(cfg["seed"])
 - Kiểm tra cấu hình trước khi chạy (`validate_experiment_config`).
 - Không để bí mật (`WANDB_API_KEY`, ...) trong cấu hình; nạp qua `.env`.
 - Mặc định xuất artifact kết quả vào `research/results/` (`RESULTS_DIR`) và log chạy W&B vào `research/runs/` (`RUNS_DIR`), tránh ghi đè kết quả cũ (`allow_overwrite: false`).
+
+### Tái lập một lần chạy
+
+Các cấu hình dùng DEC-029. Chạy `--check` để xem cấu hình đã nạp. Lệnh `--smoke` của EXP-07 chạy một cặp đảo màu từ bộ khai cuộc đã sinh. Dùng `--run` để thực thi notebook. EXP-09–11 hỗ trợ `--resume RUN_ID` khi cấu hình, mã nguồn và backend khớp với lần chạy trước. Khi không có ván hoàn tất, điểm số để trống trong CSV và hiển thị N/A trong báo cáo.
+
+Xem [cách cài đặt và sinh khai cuộc](../../../README.md) cùng [bảng đối chiếu các notebook](../../../docs/EXPERIMENTS_07_11.md).
