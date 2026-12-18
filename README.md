@@ -6,7 +6,9 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6.svg)](https://www.typescriptlang.org/)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 
-Dự án nghiên cứu, hiện thực hóa và đánh giá thực nghiệm các thuật toán Trí tuệ Nhân tạo đối kháng trên trò chơi chiến thuật **Cờ Tư Lệnh** (*Commander Chess*) — môn cờ quân sự độc đáo của Việt Nam. Hệ thống kết hợp giữa **Game Engine thẩm quyền chuẩn mực**, **hệ sinh thái Tác tử AI đa cấp độ**, **khung thực nghiệm khoa học có khả năng tái lập cao**, cùng **nền tảng Web trực quan đa ngôn ngữ (Tiếng Việt & English)**.
+**Cờ Tư lệnh** (*Commander Chess*) là môn cờ chiến thuật của Việt Nam do [Đại tá Nguyễn Quý Hải](https://www.qdnd.vn/ban-doc/thu-ban-doc/hoi-thi-co-tu-lenh-570537) sáng tạo. Ở thể thức Cơ bản – Tổng lực, mỗi bên điều khiển 19 quân thuộc 11 loại, phối hợp lực lượng trên bộ, trên biển và trên không để bảo vệ Tư lệnh của mình và đánh bại Tư lệnh đối phương.
+
+**Commander Chess AI** nghiên cứu cách các tác tử AI đánh giá thế cờ và chọn nước đi. Dự án gồm bộ máy luật bằng Python và C++, các tác tử AI, bộ công cụ thực nghiệm và giao diện web hỗ trợ tiếng Việt và tiếng Anh.
 
 ---
 
@@ -18,6 +20,22 @@ Dự án nghiên cứu, hiện thực hóa và đánh giá thực nghiệm các 
 * **Sinh viên thực hiện:** **Ngô Đông Ất** — MSSV: **3123410014**
 
 ---
+
+## Phiên bản luật DEC-029
+
+Dự án dựa trên các bản tổng hợp của người chơi và cuốn *Luật Cờ Tư lệnh* của Công ty TNHH EverJoy Publishing để xây dựng [đặc tả luật](docs/GAME_RULES.md). Các quy tắc được tái cấu trúc thành những điều kiện cụ thể để engine kiểm tra từng nước đi.
+
+`DEC-029` là mã phiên bản luật của dự án, được lưu trong cấu hình thực nghiệm và bộ dữ liệu. Mã này lấy theo [quyết định số 029 ngày 10/12/2026](docs/DECISIONS.md) về phòng không. Khi Công binh chở Cao xạ hoặc Tên lửa, quân được chở vẫn duy trì vành đai phòng không. Tâm vành đai di chuyển cùng Công binh, còn tầm phủ phụ thuộc vào quân được chở.
+
+## Kết quả nghiên cứu
+
+* **Hàm đánh giá heuristic [CCHEF](docs/CCHEF_Heuristic_Co_Tu_Lenh.md)** ở cấu hình H6 chấm điểm thế cờ theo bảy yếu tố gồm giá trị quân, an toàn của Tư lệnh, khả năng chiếu an toàn, vị trí và địa hình, độ cơ động, triển khai đội hình và chiến thuật. Sau khi hiệu chỉnh trọng số bằng phương pháp Texel (`H6_texel`), giá trị hàm mất mát trên tập xác thực giảm từ 0,04637 xuống 0,03126.
+* **Bộ benchmark đối đầu** so sánh năm tác tử gồm Random, Rule-based (`Ruleset_A`), Heuristic CCHEF (`H6_texel`), Minimax độ sâu 2 và Alpha–Beta độ sâu 3. Tất cả 10 cặp đều đã thi đấu ở hai chế độ `default` và `controlled`. Trong 4.000 ván của nhóm này, 3.375 ván hoàn tất, 623 ván chạm giới hạn 300 lượt và 2 ván gặp lỗi.
+
+### Dữ liệu và kết quả thực nghiệm
+
+* [Google Drive](https://drive.google.com/drive/folders/17vzV4R0f-2UjK6KkmPpuzK80LtXEL_4V?usp=sharing) lưu các bộ dữ liệu và kết quả thực nghiệm.
+* [Weights & Biases (W&B)](https://forge.coreweave.com/wandb/ngodongat2005-st-george-s-university/vietnamese-commander-chess-ai?nw=nwuserngodongat2005) lưu cấu hình, chỉ số và bảng kết quả của các lần chạy thực nghiệm.
 
 ## Cấu trúc repository
 
@@ -83,7 +101,7 @@ Commander-Chess-AI/
 
 ## Thực nghiệm DEC-029
 
-Các notebook 01–06 kiểm tra bàn cờ và engine. [EXP-07–11](docs/EXPERIMENTS_07_11.md) đánh giá lần lượt Random, Rule-based, Heuristic CCHEF, Minimax và Alpha–Beta. Bốn notebook có hậu tố `_research` tách các khảo sát của EXP-08–11 khỏi đối đầu chính. EXP-12–14 mới có đề cương.
+Các notebook 01–06 kiểm tra bàn cờ và engine. [EXP-07–11](docs/EXPERIMENTS_07_11.md) đánh giá lần lượt Random, Rule-based, Heuristic CCHEF, Minimax và Alpha–Beta. Bốn notebook có hậu tố `_research` tách các khảo sát của EXP-08–11 khỏi đối đầu chính.
 
 [Thiết lập chung](research/experiments/common/experiment_config.yaml) dùng 100 thế khai cuộc, đổi màu để mỗi cặp chơi 200 ván trong mỗi chế độ, trần 300 lượt. Báo riêng ván chạm trần, hết giờ và lỗi. Chỉ tính điểm trên ván đã hoàn tất.
 
