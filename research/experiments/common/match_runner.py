@@ -95,7 +95,7 @@ class MatchResult:
     winner: str | None  # "red" | "blue" | "draw" | None (chưa hoàn tất / truncated / timeout / error)
     reason: str         # CHECKMATE | STALEMATE | COMMANDER_CAPTURED | MAX_MOVES_EXCEEDED | TIMEOUT | RULE_VIOLATION
     completed: bool
-    turn_count: int
+    turn_count: int     # Số thứ tự của lượt cuối có hành động được chấp nhận.
     action_count: int
     final_scores: dict[str, int]
     duration_ms: float
@@ -122,12 +122,18 @@ class MatchResult:
     blue_budget_exceeded: int = 0
     slot_a_side: str | None = None
     game_record_path: str | None = None
+    opening_id: str | None = None
+    opening_family: str | None = None
+    opening_prefix_turns: int = 0
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
             "match_id": self.match_id,
             "seed": self.seed,
+            "opening_id": self.opening_id or "standard_start",
+            "opening_family": self.opening_family or "standard",
+            "opening_prefix_turns": self.opening_prefix_turns,
             "budget_mode": self.budget_mode,
             "red_agent": self.red_agent,
             "blue_agent": self.blue_agent,
@@ -186,7 +192,7 @@ def run_match(
     agent_blue: BaseAgent,
     *,
     seed: int | None = DEFAULT_SEED,
-    max_turns: int = 200,
+    max_turns: int = 300,
     move_timeout_ms: float | None = None,
     strict_timeout: bool = False,
     draw_on_max_turns: bool = False,
@@ -198,6 +204,9 @@ def run_match(
     red_config_id: str | None = None,
     blue_config_id: str | None = None,
     slot_a_side: str | None = None,
+    opening_id: str | None = None,
+    opening_family: str | None = None,
+    opening_prefix_turns: int = 0,
 ) -> MatchResult:
     """Chạy trọn vẹn một ván Cờ Tư Lệnh giữa hai agent bằng Game Engine chính thức."""
     t_match_start = time.perf_counter()
@@ -225,6 +234,7 @@ def run_match(
     error_side: str | None = None
     max_steps = max(max_turns * 6, 50)
     step_idx = 0
+    last_played_turn = 0
     atomic_actions_count = 0
     red_over_budget = 0
     blue_over_budget = 0
@@ -435,6 +445,7 @@ def run_match(
                 )
             )
 
+        last_played_turn = state.turn_number
         state = engine_res.state
         if engine_res.terminal:
             if engine_res.winner == Player.RED:
@@ -483,7 +494,7 @@ def run_match(
         winner=winner,
         reason=reason,
         completed=completed,
-        turn_count=state.turn_number,
+        turn_count=last_played_turn,
         action_count=step_idx,
         final_scores=scores_dict,
         duration_ms=duration_ms,
@@ -509,6 +520,9 @@ def run_match(
         red_budget_exceeded=red_over_budget,
         blue_budget_exceeded=blue_over_budget,
         slot_a_side=slot_a_side,
+        opening_id=opening_id,
+        opening_family=opening_family,
+        opening_prefix_turns=opening_prefix_turns,
     )
 
 
