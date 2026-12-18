@@ -1,0 +1,16 @@
+[build-system]
+requires = ["scikit-build-core>=0.10,<1", "pybind11>=2.13,<3"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "commander-game-engine-native"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.scikit-build]
+cmake.version = ">=3.24"
+wheel.packages = []
+
+[tool.scikit-build.cmake.define]
+COMMANDER_CHESS_BUILD_PYTHON = true
+BUILD_TESTING = false

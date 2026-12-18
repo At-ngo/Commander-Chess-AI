@@ -20,7 +20,7 @@ from typing import Any
 
 from .actions import ActionType, AtomicAction, TurnCommand, TurnCommandType
 from .game_state import CompoundTurnState, GameState, GameStatus, PieceType, Player
-from . import rules
+from . import native_backend, rules
 
 
 PIECE_POINTS: dict[PieceType, int] = {
@@ -79,7 +79,7 @@ def _opponent(player: Player) -> Player:
 
 
 def _fail(state: GameState, code: rules.RuleCode, reason: str) -> EngineResult:
-    return EngineResult(False, deepcopy(state), rules.reject(code, reason))
+    return EngineResult(False, state.copy(), rules.reject(code, reason))
 
 
 def _children(state: GameState, parent_id: str) -> set[str]:
@@ -411,7 +411,7 @@ def _execute_atomic_transition(
         end_in_aa = action.end in danger
     is_in_aa = transit_in_aa or end_in_aa
 
-    next_state = deepcopy(state)
+    next_state = rules.shore_landing_before_departure(state, action).copy()
     events: list[EngineEvent] = []
     commander_killed = False
 
@@ -434,7 +434,7 @@ def _execute_atomic_transition(
             try:
                 to_remove = _casualties(state, target.id)
             except ValueError as exc:
-                return (deepcopy(state), [], False, False, rules.reject(rules.RuleCode.INVALID_TRANSPORT, str(exc)))
+                return (state.copy(), [], False, False, rules.reject(rules.RuleCode.INVALID_TRANSPORT, str(exc)))
             total = 0
             for pid in to_remove:
                 victim = next_state.pieces[pid]
@@ -452,7 +452,8 @@ def _execute_atomic_transition(
     next_actor = next_state.pieces[actor.id]
 
     # 2. Nếu quân thực hiện vừa tách ra từ phương tiện đang cõng mình
-    if next_actor.carried_by is not None:
+    returns_to_ship = next_actor.carried_by is not None and action.action_type == ActionType.BOMB and not is_in_aa
+    if next_actor.carried_by is not None and not returns_to_ship:
         old_cid = next_actor.carried_by
         if old_cid in next_state.pieces and actor.id in next_state.pieces[old_cid].cargo:
             next_state.pieces[old_cid].cargo.remove(actor.id)
@@ -508,7 +509,7 @@ def _execute_atomic_transition(
             events.append(EngineEvent(EngineEventType.MOVED, next_actor.id, f"Tới tọa độ {action.end}."))
         else:
             # BOMB / BOMBARD đứng tại chỗ
-            next_actor.position = start_origin
+            next_actor.position = None if returns_to_ship else start_origin
 
     # 5. Nếu hành động kết thúc lượt của phe đi, kích hoạt vành đai lửa trì hoãn trước khi kiểm tra phong Anh hùng & an toàn Tư lệnh
     next_ct = None if commander_killed else _compute_next_compound_turn(state, action, next_state)
@@ -526,17 +527,17 @@ def _execute_atomic_transition(
         )
         if not own_cmd_alive:
             return (
-                deepcopy(state), [], False, is_in_aa,
+                state.copy(), [], False, is_in_aa,
                 rules.reject(rules.RuleCode.COMMANDER_IN_CHECK, "Hành động khiến Tư lệnh phe mình bị tiêu diệt."),
             )
         if rules.state_commanders_face(next_state):
             return (
-                deepcopy(state), [], False, is_in_aa,
+                state.copy(), [], False, is_in_aa,
                 rules.reject(rules.RuleCode.COMMANDERS_FACING, "Hành động khiến hai Tư lệnh đối mặt trực tiếp."),
             )
         if rules.is_commander_in_check(next_state, player):
             return (
-                deepcopy(state), [], False, is_in_aa,
+                state.copy(), [], False, is_in_aa,
                 rules.reject(rules.RuleCode.COMMANDER_IN_CHECK, "Nước đi để lộ Tư lệnh cho đối phương tấn công/ăn."),
             )
 
@@ -548,7 +549,9 @@ def _execute_atomic_transition(
 
 def preview_turn_command_safety(state: GameState) -> rules.RuleResult:
     """Kiểm tra an toàn Tư lệnh khi kết thúc sớm lượt tổ hợp (END_TURN), có xét vành đai lửa trì hoãn."""
-    next_state = deepcopy(state)
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.validate_safety(state, TurnCommand(TurnCommandType.END_TURN))
+    next_state = state.copy()
     player = next_state.current_player
     had_own_cmd = any(
         p.owner == player and p.piece_type == PieceType.COMMANDER
@@ -572,6 +575,8 @@ def preview_turn_command_safety(state: GameState) -> rules.RuleResult:
 
 def preview_action_safety(state: GameState, action: AtomicAction) -> rules.RuleResult:
     """Kiểm tra an toàn Tư lệnh sau mô phỏng (bao gồm AA, tách cargo, phong Anh hùng hậu nước đi)."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.validate_safety(state, action)
     _, _, _, _, rejection = _execute_atomic_transition(state, action, run_check_promotions=False)
     if rejection is not None:
         return rejection
@@ -641,6 +646,8 @@ def apply_turn_command(
     check_terminal: bool = True,
 ) -> EngineResult:
     """Thực thi lệnh kết thúc lượt tổ hợp (END_TURN / CONFIRM_DEPLOYMENT)."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.apply_action(state, command, check_terminal)
     if getattr(state, "_engine_terminal", False) or getattr(state.game_status, "value", "ongoing") != "ongoing":
         return _fail(state, rules.RuleCode.GAME_OVER, "Ván đấu đã kết thúc.")
     if command.command_type not in (TurnCommandType.CONFIRM_DEPLOYMENT, TurnCommandType.END_TURN):
@@ -650,9 +657,9 @@ def apply_turn_command(
 
     safety = preview_turn_command_safety(state)
     if not safety.valid:
-        return EngineResult(False, deepcopy(state), safety)
+        return EngineResult(False, state.copy(), safety)
 
-    next_state = deepcopy(state)
+    next_state = state.copy()
     player = next_state.current_player
     events: list[EngineEvent] = []
     _burn_deferred_aircraft_in_aa(next_state, player, events)
@@ -668,6 +675,8 @@ def apply_action(
     check_terminal: bool = True,
 ) -> EngineResult:
     """Kiểm tra và áp dụng hành động đơn hoặc lệnh kết thúc lượt ghép."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.apply_action(state, action, check_terminal)
     if isinstance(action, TurnCommand):
         return apply_turn_command(state, action, check_terminal=check_terminal)
 
@@ -676,13 +685,13 @@ def apply_action(
 
     verdict = rules.validate_structural_action(state, action)
     if not verdict.valid:
-        return EngineResult(False, deepcopy(state), verdict)
+        return EngineResult(False, state.copy(), verdict)
 
     next_state, events, commander_killed, _, safety_rej = _execute_atomic_transition(
         state, action, run_check_promotions=True
     )
     if safety_rej is not None:
-        return EngineResult(False, deepcopy(state), safety_rej)
+        return EngineResult(False, state.copy(), safety_rej)
 
     player = state.current_player
 

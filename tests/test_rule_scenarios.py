@@ -322,7 +322,7 @@ class TestHeroPromotion(unittest.TestCase):
         self.assertTrue(promoted_tank.is_heroic, "Xe tăng phải được tự phong Anh hùng!")
 
     def test_heroic_piece_increased_range_and_diagonal(self) -> None:
-        """Xe tăng Anh hùng được bổ sung 4 hướng chéo và tăng tầm lên 3 đoạn."""
+        """Xe tăng Anh hùng đi tối đa 3 đoạn thẳng và 1 đoạn chéo."""
         state = GameState(board=self.board, current_player=Player.RED)
         hero_tank = Piece(id="red_tank", piece_type=PieceType.TANK, owner=Player.RED, position=(5, 5), is_heroic=True)
         state.add_piece(hero_tank)
@@ -330,12 +330,10 @@ class TestHeroPromotion(unittest.TestCase):
         actions = generate_piece_actions(state, "red_tank")
         destinations = {a.end for a in actions}
 
-        # Xe tăng thường chỉ đi 4 hướng thẳng tầm 2
-        # Xe tăng Anh hùng có 8 hướng tầm 3: (5+3, 5+3) = (8, 8)
-        self.assertIn((8, 8), destinations)
-        self.assertIn((2, 2), destinations)
-        # Tổng cộng 8 hướng x 3 đoạn = 24 nước đi
-        self.assertEqual(len(destinations), 24)
+        self.assertIn((8, 5), destinations)
+        self.assertIn((6, 6), destinations)
+        self.assertNotIn((7, 7), destinations)
+        self.assertEqual(len(destinations), 16)
 
     def test_two_hqs_and_commander_neither_promoted(self) -> None:
         """DEC-015: Khi còn 2 Sở chỉ huy và Tư lệnh thì Sở chỉ huy KHÔNG được phong Anh hùng."""
@@ -366,7 +364,7 @@ class TestHeroPromotion(unittest.TestCase):
         promoted_hq = result.state.pieces["red_hq1"]
         self.assertTrue(promoted_hq.is_heroic, "Sở chỉ huy duy nhất phải được phong Anh hùng")
 
-        # Khi đến lượt phe Đỏ, Sở chỉ huy Anh hùng có tầm đi 8 hướng, 2 đoạn như Bộ binh Anh hùng
+        # Sở chỉ huy Anh hùng có tầm đi của Bộ binh Anh hùng.
         result.state.current_player = Player.RED
         actions = generate_piece_actions(result.state, "red_hq1")
         self.assertTrue(len(actions) > 0, "Sở chỉ huy Anh hùng phải có nước đi")
@@ -945,7 +943,7 @@ class TestConfirmedRulesDec020(unittest.TestCase):
     def test_missile_approaches_aircraft_escape_vs_stay_deferred_aa(self) -> None:
         """DEC-026 / AA_DEFERRED_THREAT: Khi Tên lửa tiến lại gần Máy bay:
         1) Máy bay không chết ngay ở lượt Tên lửa áp sát.
-        2) Tới lượt Máy bay: bay rời khỏi vành đai lửa ra ô an toàn (kể cả thoát thẳng qua ô rìa của chính Tên lửa đó) -> sống sót.
+        2) Máy bay phải tránh mọi điểm phủ sau điểm xuất phát để thoát an toàn.
         3) Nếu không rời khỏi mà đi quân khác (ở lại trong vành đai lửa) -> kết thúc lượt (sang lượt sau) vành đai lửa kích hoạt bắn hạ Máy bay.
         """
         st = GameState(board=self.board, current_player=Player.BLUE)
@@ -967,16 +965,19 @@ class TestConfirmedRulesDec020(unittest.TestCase):
         st_red_turn = res_approach.state
         self.assertIn("red_air", st_red_turn.pieces, "Máy bay Đỏ không bị bắn hạ ngay khi Tên lửa vừa áp sát")
 
-        # 2a) Lượt Đỏ: Máy bay Đỏ bay rời khỏi vành đai lửa ra (5, 8) (qua ô rìa (5, 7) của chính Tên lửa (5, 5)) -> an toàn!
+        # Qua ô rìa (5, 7) thì bị hạ, kể cả khi đích (5, 8) an toàn.
         res_escape = apply_action(
             st_red_turn,
             AtomicAction(action_type=ActionType.MOVE, piece_id="red_air", start=(5, 6), end=(5, 8)),
         )
         self.assertTrue(res_escape.accepted)
-        self.assertIn("red_air", res_escape.state.pieces)
-        self.assertEqual(res_escape.state.pieces["red_air"].position, (5, 8))
-        self.assertEqual(res_escape.state.scores[Player.BLUE], 0)
-        self.assertFalse(any(e.event_type == EngineEventType.AIR_SHOT_DOWN for e in res_escape.events))
+        self.assertNotIn("red_air", res_escape.state.pieces)
+        self.assertEqual(res_escape.state.scores[Player.BLUE], PIECE_POINTS[PieceType.AIRCRAFT])
+        self.assertTrue(any(e.event_type == EngineEventType.AIR_SHOT_DOWN for e in res_escape.events))
+        for destination in ((6, 7), (4, 7)):
+            escaped = apply_action(st_red_turn, AtomicAction(ActionType.MOVE, "red_air", (5, 6), destination))
+            self.assertTrue(escaped.accepted)
+            self.assertEqual(escaped.state.pieces["red_air"].position, destination)
 
         # 2b) Nhưng nếu bay đè qua chính ô đứng (5, 5) của Tên lửa để sang (5, 3) -> bị bắn hạ!
         res_over_msl = apply_action(

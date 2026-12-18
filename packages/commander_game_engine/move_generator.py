@@ -11,11 +11,13 @@ Nguyên tắc:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
+import os
 
 from .actions import ActionType, AtomicAction, TurnCommand, TurnCommandType
 from .board import Position
-from .game_state import GameState, Piece, PieceType
-from . import engine, rules
+from .game_state import GameState, Piece, PieceType, Player
+from . import engine, native_backend, rules
 
 
 @dataclass(frozen=True)
@@ -47,29 +49,64 @@ _ALL_DIRS: tuple[tuple[int, int], ...] = (
 )
 
 
+GEOMETRY_BACKEND = os.environ.get("COMMANDER_CHESS_GEOMETRY", "python")
+if GEOMETRY_BACKEND == "cpp":
+    from commander_game_engine_native import candidate_geometry as _native_candidate_geometry
+elif GEOMETRY_BACKEND != "python":
+    raise ValueError("COMMANDER_CHESS_GEOMETRY must be 'python' or 'cpp'")
+
+
+@lru_cache(maxsize=4096)
+def _python_candidate_geometry(
+    piece_type: PieceType, heroic: bool, start: Position, rows: int, cols: int,
+) -> tuple[tuple[int, int, bool, bool], ...]:
+    base_mode, base_reach = rules._BASE_MOVE[piece_type]
+    if piece_type == PieceType.HEADQUARTERS:
+        if not heroic:
+            return ()
+        dirs = _ALL_DIRS
+        max_reach = 2
+    elif piece_type == PieceType.COMMANDER:
+        dirs = _ALL_DIRS if heroic else _ORTH_DIRS
+        max_reach = max(rows, cols) - 1
+    else:
+        allow_diag = heroic or base_mode == "all" or piece_type == PieceType.MISSILE
+        dirs = _ALL_DIRS if allow_diag else _ORTH_DIRS
+        max_reach = base_reach + int(piece_type == PieceType.NAVY) + int(heroic)
+
+    probe = Piece("", piece_type, Player.RED, start, is_heroic=heroic)
+    geometry = []
+    sy, sx = start
+    for dy, dx in dirs:
+        for step in range(1, max_reach + 1):
+            y, x = sy + dy * step, sx + dx * step
+            if not (0 <= y < rows and 0 <= x < cols):
+                break
+            quiet = rules.movement_shape(probe, (y, x)).valid
+            capture = rules.movement_shape(probe, (y, x), capture=True).valid
+            if quiet or capture:
+                geometry.append((y, x, quiet, capture))
+    return tuple(geometry)
+
+
+@lru_cache(maxsize=4096)
+def _cpp_candidate_geometry(
+    piece_type: PieceType, heroic: bool, start: Position,
+) -> tuple[tuple[int, int, bool, bool], ...]:
+    return tuple(_native_candidate_geometry(piece_type.value, heroic, *start))
+
+
 def _candidates_for_piece(state: GameState, piece: Piece):
-    """Sinh ứng viên hợp lý dọc theo tia từ tọa độ thực tế; xác thực cuối cùng thuộc rules + engine safety."""
+    """Sinh ứng viên theo hình học, sau đó lọc bằng trạng thái hiện tại."""
     start = _physical_origin(state, piece)
     if start is None or not state.board.is_valid_position(start):
         return
 
-    base_mode, base_reach = rules._BASE_MOVE[piece.piece_type]
-    if piece.piece_type == PieceType.HEADQUARTERS:
-        if not piece.is_heroic:
-            return
-        dirs = _ALL_DIRS
-        max_reach = 2
-    elif piece.piece_type == PieceType.COMMANDER:
-        dirs = _ALL_DIRS if piece.is_heroic else _ORTH_DIRS
-        max_reach = max(state.board.ROWS, state.board.COLS) - 1
+    rows, cols = state.board.ROWS, state.board.COLS
+    if GEOMETRY_BACKEND == "cpp" and (rows, cols) == (12, 11):
+        geometry = _cpp_candidate_geometry(piece.piece_type, piece.is_heroic, start)
     else:
-        allow_diag = (
-            piece.is_heroic
-            or base_mode == "all"
-            or piece.piece_type == PieceType.MISSILE
-        )
-        dirs = _ALL_DIRS if allow_diag else _ORTH_DIRS
-        max_reach = base_reach + (1 if piece.piece_type == PieceType.NAVY else 0) + (1 if piece.is_heroic else 0)
+        geometry = _python_candidate_geometry(piece.piece_type, piece.is_heroic, start, rows, cols)
 
     can_split_solo = (
         piece.carried_by is None
@@ -78,85 +115,82 @@ def _candidates_for_piece(state: GameState, piece: Piece):
         and rules.can_carrier_leave_cargo_behind(state, piece)
     )
 
-    sy, sx = start
-    rows, cols = state.board.ROWS, state.board.COLS
-    for dy, dx in dirs:
-        for step in range(1, max_reach + 1):
-            y = sy + dy * step
-            x = sx + dx * step
-            if not (0 <= y < rows and 0 <= x < cols):
-                break
-            end: Position = (y, x)
-            target = state.get_piece_at(end)
-            if target is None:
-                if rules.movement_shape(piece, end, capture=False, origin=start).valid:
+    occupied = {}
+    for placed in state.pieces.values():
+        if placed.carried_by is None and placed.position is not None:
+            occupied.setdefault(placed.position, placed)
+    for y, x, quiet, capture in geometry:
+        end: Position = (y, x)
+        target = occupied.get(end)
+        if target is None:
+            if quiet:
+                yield AtomicAction(
+                    action_type=ActionType.MOVE,
+                    piece_id=piece.id,
+                    start=start,
+                    end=end,
+                    carry_cargo=True,
+                )
+                if can_split_solo:
                     yield AtomicAction(
                         action_type=ActionType.MOVE,
                         piece_id=piece.id,
                         start=start,
                         end=end,
-                        carry_cargo=True,
+                        carry_cargo=False,
                     )
-                    if can_split_solo:
-                        yield AtomicAction(
-                            action_type=ActionType.MOVE,
-                            piece_id=piece.id,
-                            start=start,
-                            end=end,
-                            carry_cargo=False,
-                        )
-            elif target.owner != piece.owner:
-                if rules.movement_shape(piece, end, capture=True, origin=start).valid:
+        elif target.owner != piece.owner:
+            if capture:
+                yield AtomicAction(
+                    action_type=ActionType.CAPTURE,
+                    piece_id=piece.id,
+                    start=start,
+                    end=end,
+                    target_piece_id=target.id,
+                    carry_cargo=True,
+                )
+                if can_split_solo:
                     yield AtomicAction(
                         action_type=ActionType.CAPTURE,
                         piece_id=piece.id,
                         start=start,
                         end=end,
                         target_piece_id=target.id,
-                        carry_cargo=True,
+                        carry_cargo=False,
                     )
-                    if can_split_solo:
-                        yield AtomicAction(
-                            action_type=ActionType.CAPTURE,
-                            piece_id=piece.id,
-                            start=start,
-                            end=end,
-                            target_piece_id=target.id,
-                            carry_cargo=False,
-                        )
-                    stand_mode = ActionType.BOMB if piece.piece_type == PieceType.AIRCRAFT else ActionType.BOMBARD
+                stand_mode = ActionType.BOMB if piece.piece_type == PieceType.AIRCRAFT else ActionType.BOMBARD
+                yield AtomicAction(
+                    action_type=stand_mode,
+                    piece_id=piece.id,
+                    start=start,
+                    end=end,
+                    target_piece_id=target.id,
+                )
+        else:
+            # Quân đồng minh ở đích: lên xe (BOARD) hoặc đón quân (PICKUP)
+            if quiet:
+                if rules.can_board(state, piece, target).valid:
                     yield AtomicAction(
-                        action_type=stand_mode,
+                        action_type=ActionType.BOARD,
                         piece_id=piece.id,
                         start=start,
                         end=end,
                         target_piece_id=target.id,
+                        carrier_id=target.id,
                     )
-            else:
-                # Quân đồng minh ở đích: lên xe (BOARD) hoặc đón quân (PICKUP)
-                if rules.movement_shape(piece, end, capture=False, origin=start).valid:
-                    if rules.can_board(state, piece, target).valid:
-                        yield AtomicAction(
-                            action_type=ActionType.BOARD,
-                            piece_id=piece.id,
-                            start=start,
-                            end=end,
-                            target_piece_id=target.id,
-                            carrier_id=target.id,
-                        )
-                    if (
-                        piece.carried_by is None
-                        and target.carried_by is None
-                        and rules.can_board(state, target, piece).valid
-                    ):
-                        yield AtomicAction(
-                            action_type=ActionType.PICKUP,
-                            piece_id=piece.id,
-                            start=start,
-                            end=end,
-                            target_piece_id=target.id,
-                            passenger_id=target.id,
-                        )
+                if (
+                    piece.carried_by is None
+                    and target.carried_by is None
+                    and rules.can_carry(piece, target).valid
+                ):
+                    yield AtomicAction(
+                        action_type=ActionType.PICKUP,
+                        piece_id=piece.id,
+                        start=start,
+                        end=end,
+                        target_piece_id=target.id,
+                        passenger_id=target.id,
+                    )
 
 
 def _piece_eligible_in_turn(state: GameState, piece: Piece) -> bool:
@@ -191,6 +225,9 @@ def generate_piece_actions(
     piece = state.pieces.get(piece_id)
     if piece is None:
         raise ValueError(f"Không tìm thấy quân: {piece_id}")
+    if native_backend.ENGINE_BACKEND == "cpp":
+        actions = native_backend.legal_actions(state, piece_id)
+        return GenerationResult(actions) if include_unsupported else actions
     result = GenerationResult()
     if not _piece_eligible_in_turn(state, piece):
         return result if include_unsupported else result.actions
@@ -214,6 +251,9 @@ def generate_legal_actions(
     include_unsupported: bool = False,
 ) -> list[AtomicAction | TurnCommand] | GenerationResult:
     """Sinh tất cả hành động hợp lệ cho phe đến lượt (bao gồm tổ hợp và END_TURN)."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        actions = native_backend.legal_actions(state)
+        return GenerationResult(actions) if include_unsupported else actions
     summary = GenerationResult()
     if getattr(state.game_status, "value", "ongoing") != "ongoing" or getattr(state, "_engine_terminal", False):
         return summary if include_unsupported else summary.actions
@@ -239,6 +279,8 @@ def generate_legal_actions(
 
 def has_legal_action(state: GameState) -> bool:
     """Kiểm tra nhanh xem phe đến lượt còn ít nhất 1 nước đi hợp lệ hay không."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.has_legal_action(state)
     if getattr(state.game_status, "value", "ongoing") != "ongoing" or getattr(state, "_engine_terminal", False):
         return False
     if state.compound_turn is not None:

@@ -6,12 +6,13 @@ lượt ghép tổ hợp, vùng phòng không, cấm Tư lệnh đối mặt và
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from .board import EdgeType, Position, Terrain
 from .game_state import GameState, Piece, PieceType, Player
 from .actions import ActionType, AtomicAction
+from . import native_backend
 
 
 class RuleCode(Enum):
@@ -80,7 +81,7 @@ _CARRIER_TYPES = {
     PieceType.HEADQUARTERS: frozenset({PieceType.COMMANDER}),
 }
 _CAPACITY = {
-    PieceType.TANK: 2,
+    PieceType.TANK: 1,
     PieceType.AIRCRAFT: 2,
     PieceType.NAVY: 2,
     PieceType.ENGINEER: 1,
@@ -195,11 +196,12 @@ def movement_shape(piece: Piece, destination: Position, capture: bool = False,
         reach = 1
     if piece.piece_type == PieceType.NAVY and capture:
         reach = 4  # Mục tiêu Hải quân tầm 4; mục tiêu khác tầm 3 (xem validate_structural_action).
-    if piece.is_heroic:
+    if piece.is_heroic and piece.piece_type != PieceType.COMMANDER:
         if piece.piece_type == PieceType.HEADQUARTERS:
-            mode, reach = "all", 2
+            mode, reach = "all", 1 if diagonal else 2
         else:
-            mode, reach = "all", reach + 1
+            reach = 1 if diagonal and mode == "orthogonal" else reach + 1
+            mode = "all"
     if mode == "none" or (diagonal and mode != "all") or max(ady, adx) > reach:
         return reject(RuleCode.OUT_OF_RANGE, "Hướng hoặc khoảng cách không hợp lệ.")
     return accept()
@@ -532,6 +534,31 @@ def delayed_solitary_hq_commander_id(state: GameState, player: Player) -> str | 
     return None
 
 
+def returned_aircraft(state: GameState, carrier: Piece) -> Piece | None:
+    """Máy bay đã ném bom trong lượt tổ hợp và vừa trở về Tàu."""
+    if carrier.piece_type == PieceType.NAVY and state.compound_turn:
+        for cid in carrier.cargo:
+            if cid in state.compound_turn.acted_piece_ids and state.pieces[cid].piece_type == PieceType.AIRCRAFT:
+                return state.pieces[cid]
+    return None
+
+
+def shore_landing_before_departure(state: GameState, action: AtomicAction) -> GameState:
+    """Đặt Máy bay vừa về xuống bờ trước khi xét sức chở và đường nhìn của nước Tàu rời gốc."""
+    if state.compound_turn is None or not action.carry_cargo:
+        return state
+    if action.action_type not in (ActionType.MOVE, ActionType.CAPTURE, ActionType.PICKUP):
+        return state
+    carrier = state.pieces[action.piece_id]
+    aircraft = returned_aircraft(state, carrier)
+    if aircraft is None or carrier.position is None or is_sea_square(carrier.position):
+        return state
+    pieces = state.pieces.copy()
+    pieces[aircraft.id] = replace(aircraft, position=carrier.position, carried_by=None)
+    pieces[carrier.id] = replace(carrier, cargo=[cid for cid in carrier.cargo if cid != aircraft.id])
+    return replace(state, pieces=pieces)
+
+
 def can_carrier_leave_cargo_behind(state: GameState, carrier: Piece) -> bool:
     """Kiểm tra phương tiện có thể rời vị trí để lại quân cõng tại gốc hay không."""
     direct = [state.pieces[cid] for cid in carrier.cargo if cid in state.pieces]
@@ -565,7 +592,7 @@ def _piece_threatens_square(state: GameState, attacker: Piece, target_pos: Posit
 
     # Quân đang ngồi trên phương tiện địch muốn triển khai ăn trực tiếp:
     # bắt buộc phải là đòn thế chỗ hợp lệ (không đứng tại chỗ trên biển).
-    if attacker.carried_by is not None and is_sea_square(target_pos) and attacker.piece_type != PieceType.NAVY:
+    if attacker.carried_by is not None and is_sea_square(target_pos) and attacker.piece_type not in (PieceType.NAVY, PieceType.AIRCRAFT):
         return False
 
     dy, dx = target_pos[0] - start[0], target_pos[1] - start[1]
@@ -582,23 +609,12 @@ def _piece_threatens_square(state: GameState, attacker: Piece, target_pos: Posit
     ptype = attacker.piece_type
     hero = attacker.is_heroic
 
-    if ptype == PieceType.COMMANDER:
-        if hero:
-            return dist <= 2 and not blocked
-        return is_orth and dist == 1
-
-    if ptype in (PieceType.INFANTRY, PieceType.ENGINEER, PieceType.ANTI_AIRCRAFT):
-        dirs_ok = True if hero else is_orth
-        max_r = 2 if hero else 1
-        return dirs_ok and dist <= max_r and not blocked
-
-    if ptype == PieceType.MILITIA:
-        return dist <= (2 if hero else 1) and not blocked
-
-    if ptype == PieceType.TANK:
-        dirs_ok = True if hero else is_orth
-        max_r = 3 if hero else 2
-        return dirs_ok and dist <= max_r and not blocked
+    if ptype in (PieceType.COMMANDER, PieceType.INFANTRY, PieceType.ENGINEER, PieceType.ANTI_AIRCRAFT,
+                 PieceType.MILITIA, PieceType.TANK, PieceType.HEADQUARTERS):
+        target = occ_map.get(target_pos)
+        if ptype == PieceType.COMMANDER and target and target.piece_type == PieceType.NAVY:
+            return False
+        return not blocked and movement_shape(attacker, target_pos, capture=True, origin=start).valid
 
     if ptype == PieceType.MISSILE:
         # Tên lửa được phép ăn xuyên vật cản (cả ngang/dọc và chéo)
@@ -642,9 +658,6 @@ def _piece_threatens_square(state: GameState, attacker: Piece, target_pos: Posit
         # Pháo hạm bắn đất liền / không quân / ô trống (tầm 3, Anh hùng 4), xuyên đất liền/tàu
         return dist <= (4 if hero else 3)
 
-    if ptype == PieceType.HEADQUARTERS:
-        return hero and dist <= 2 and not blocked
-
     return False
 
 
@@ -653,6 +666,8 @@ def is_square_attacked_by_enemy(state: GameState, target_pos: Position, enemy_pl
 
     Bao gồm cả quân địch đang ngồi trên phương tiện triển khai ăn trực tiếp!
     """
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.square_attacked(state, target_pos, enemy_player)
     occ_map: dict[Position, Piece] = {
         p.position: p
         for p in state.pieces.values()
@@ -668,6 +683,8 @@ def is_square_attacked_by_enemy(state: GameState, target_pos: Position, enemy_pl
 
 def is_commander_in_check(state: GameState, player: Player) -> bool:
     """Kiểm tra Tư lệnh của phe player có đang bị chiếu hay không."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.commander_in_check(state, player)
     cmd = next(
         (p for p in state.pieces.values() if p.owner == player and p.piece_type == PieceType.COMMANDER),
         None,
@@ -690,6 +707,18 @@ def is_commander_in_check(state: GameState, player: Player) -> bool:
     return is_square_attacked_by_enemy(state, cmd.position, enemy)
 
 
+def _valid_cargo_pair(carrier_type: PieceType, types: list[PieceType]) -> bool:
+    if len(types) != 2:
+        return True
+    if carrier_type not in (PieceType.AIRCRAFT, PieceType.NAVY):
+        return False
+    if types[0] != types[1]:
+        return True
+    return types[0] == PieceType.INFANTRY or (
+        carrier_type == PieceType.NAVY and types[0] == PieceType.TANK
+    )
+
+
 def can_board(state: GameState, passenger: Piece, carrier: Piece) -> RuleResult:
     """Kiểm tra passenger có thể lên carrier theo quan hệ, vị trí (Công binh) và sức chứa."""
     if carrier.id == passenger.id or carrier.owner != passenger.owner:
@@ -708,6 +737,9 @@ def can_board(state: GameState, passenger: Piece, carrier: Piece) -> RuleResult:
         cpos = _origin(state, carrier)
         if cpos is None or cpos[0] not in (5, 6):
             return reject(RuleCode.INVALID_TRANSPORT, "Công binh chỉ chở vũ khí nặng tại bờ sông.")
+    types = [state.pieces[cid].piece_type for cid in carrier.cargo]
+    if not _valid_cargo_pair(carrier.piece_type, [*types, passenger.piece_type]):
+        return reject(RuleCode.INVALID_TRANSPORT, "Cặp hành khách không hợp lệ.")
     used = len(all_carried_ids(state, carrier.id))
     added = 1 + len(all_carried_ids(state, passenger.id))
     if used + added > transport_capacity(carrier.piece_type):
@@ -717,6 +749,8 @@ def can_board(state: GameState, passenger: Piece, carrier: Piece) -> RuleResult:
 
 def validate_structural_action(state: GameState, action: AtomicAction) -> RuleResult:
     """Kiểm tra luật hình học, địa hình, vật cản, vận chuyển, tổ hợp và đối mặt Tư lệnh."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.validate_action(state, action, False)
     if getattr(state.game_status, "value", "ongoing") != "ongoing":
         return reject(RuleCode.GAME_OVER, "Trận đã kết thúc.")
     piece = state.pieces.get(action.piece_id)
@@ -762,6 +796,15 @@ def validate_structural_action(state: GameState, action: AtomicAction) -> RuleRe
     if start is None or start != action.start:
         return reject(RuleCode.INVALID_ORIGIN, "Sai vị trí xuất phát của quân/tổ hợp.")
 
+    relocating = action.action_type in (ActionType.MOVE, ActionType.CAPTURE, ActionType.PICKUP, ActionType.BOARD)
+    if relocating and piece.piece_type == PieceType.ENGINEER and action.carry_cargo:
+        if (piece.cargo or action.action_type == ActionType.PICKUP) and action.end[0] not in (5, 6):
+            return reject(RuleCode.TERRAIN_BLOCKED, "Công binh chỉ chở quân nặng trong hai bờ sông.")
+    if relocating and is_sea_square(start) and returned_aircraft(state, piece):
+        return reject(RuleCode.INVALID_COMPOUND, "Tàu phải ở lại cho Máy bay về đậu ngoài biển.")
+    state = shore_landing_before_departure(state, action)
+    piece = state.pieces[action.piece_id]
+
     # Ràng buộc của hành động rời bỏ cargo (carry_cargo=False)
     if not action.carry_cargo:
         if action.action_type not in (ActionType.MOVE, ActionType.CAPTURE):
@@ -773,7 +816,9 @@ def validate_structural_action(state: GameState, action: AtomicAction) -> RuleRe
 
     # Ràng buộc cho quân đang được cõng triển khai ra ngoài
     if piece.carried_by is not None:
-        if action.action_type in (ActionType.BOMB, ActionType.BOMBARD, ActionType.PICKUP):
+        carrier = state.pieces[piece.carried_by]
+        sortie = action.action_type == ActionType.BOMB and carrier.piece_type == PieceType.NAVY
+        if not sortie and action.action_type in (ActionType.BOMB, ActionType.BOMBARD, ActionType.PICKUP):
             return reject(RuleCode.INVALID_TRANSPORT, "Quân đang được chở bắt buộc phải rời khỏi phương tiện (không đứng tại chỗ hoặc đón thêm).")
 
     target = state.get_piece_at(action.end)
@@ -820,6 +865,8 @@ def validate_structural_action(state: GameState, action: AtomicAction) -> RuleRe
             return reject(RuleCode.INVALID_TARGET, "MOVE cần đích trống.")
 
     # Kiểm tra hình học di chuyển / tấn công
+    if capture and piece.piece_type == PieceType.COMMANDER and target.piece_type == PieceType.NAVY:
+        return reject(RuleCode.INVALID_TARGET, "Tư lệnh không thể đánh Tàu chiến.")
     shape = movement_shape(piece, action.end, capture=capture, origin=start)
     if not shape.valid:
         return shape
@@ -974,6 +1021,8 @@ def validate_structural_action(state: GameState, action: AtomicAction) -> RuleRe
 
 def validate_action(state: GameState, action: AtomicAction) -> RuleResult:
     """Kiểm tra đầy đủ tính hợp lệ của một AtomicAction (gồm cả an toàn Tư lệnh)."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.validate_action(state, action, True)
     verdict = validate_structural_action(state, action)
     if not verdict.valid:
         return verdict
@@ -1004,6 +1053,8 @@ def can_carry(carrier: Piece, passenger: Piece) -> RuleResult:
 
 def validate_transport_plan(state: GameState, plan: dict[str, list[str]]) -> RuleResult:
     """Kiểm tra quan hệ vận chuyển đầy đủ, vòng lặp và sức chứa lồng nhau."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.validate_transport_plan(state, plan)
     parent: dict[str, str] = {}
     for carrier_id, children in plan.items():
         carrier = state.pieces.get(carrier_id)
@@ -1021,6 +1072,8 @@ def validate_transport_plan(state: GameState, plan: dict[str, list[str]]) -> Rul
             if cid in parent:
                 return reject(RuleCode.INVALID_TRANSPORT, "Một quân có nhiều phương tiện cha.")
             parent[cid] = carrier_id
+        if not _valid_cargo_pair(carrier.piece_type, [state.pieces[c].piece_type for c in children]):
+            return reject(RuleCode.INVALID_TRANSPORT, "Cặp hành khách không hợp lệ.")
 
     def descendants(pid: str, chain: frozenset[str]) -> set[str]:
         """Tìm quân con/cháu và phát hiện chu trình."""
@@ -1044,6 +1097,8 @@ def validate_transport_plan(state: GameState, plan: dict[str, list[str]]) -> Rul
 def validate_deployment_confirmation(state: GameState, remaining_at_origin: set[str],
                                      complete_transport_plan: dict[str, list[str]]) -> RuleResult:
     """Q19: Kiểm tra những quân còn tại gốc có thể tạo tổ hợp duy nhất."""
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.validate_deployment(state, remaining_at_origin, complete_transport_plan)
     if not remaining_at_origin:
         if complete_transport_plan:
             return reject(RuleCode.INVALID_COMPOUND, "Không còn quân ở gốc nhưng phương án chở vẫn chứa quân.")
@@ -1100,20 +1155,56 @@ def anti_air_offsets(piece_type: PieceType, heroic: bool = False) -> frozenset[t
     return frozenset(out)
 
 
-def _unit_aa_danger_positions(state: GameState, piece: Piece) -> set[Position]:
-    """Tập giao điểm nguy hiểm (tọa độ đứng + vùng phủ) của một đơn vị phòng không."""
-    if piece.position is None or piece.piece_type not in (
+def _air_defense_origin(state: GameState, piece: Piece) -> Position | None:
+    if piece.piece_type not in (
         PieceType.ANTI_AIRCRAFT,
         PieceType.MISSILE,
         PieceType.NAVY,
     ):
-        return set()
-    danger = {piece.position}
-    for dy, dx in anti_air_offsets(piece.piece_type, piece.is_heroic):
-        pos = (piece.position[0] + dy, piece.position[1] + dx)
-        if state.board.is_valid_position(pos):
-            danger.add(pos)
-    return danger
+        return None
+    if piece.carried_by is None:
+        return piece.position
+    if piece.piece_type == PieceType.NAVY:
+        return None
+    carrier = state.pieces.get(piece.carried_by)
+    if carrier is not None and carrier.piece_type == PieceType.ENGINEER:
+        return carrier.position
+    return None
+
+
+def _air_defense_positions(
+    state: GameState,
+    defender: Player,
+    exclude_piece_id: str | None,
+    *,
+    include_centers: bool,
+    target_pos: Position | None = None,
+) -> frozenset[Position]:
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.defense_positions(
+            state, defender, exclude_piece_id, include_centers, target_pos
+        )
+
+    positions: set[Position] = set()
+    for piece in state.pieces.values():
+        if piece.owner != defender or piece.id == exclude_piece_id:
+            continue
+        center = _air_defense_origin(state, piece)
+        if center is None:
+            continue
+        y, x = center
+        offsets = anti_air_offsets(piece.piece_type, piece.is_heroic)
+        if target_pos is not None:
+            target_offset = (target_pos[0] - y, target_pos[1] - x)
+            if target_pos == center or target_offset in offsets:
+                continue
+        if include_centers:
+            positions.add(center)
+        for dy, dx in offsets:
+            pos = (y + dy, x + dx)
+            if state.board.is_valid_position(pos):
+                positions.add(pos)
+    return frozenset(positions)
 
 
 def defended_positions(
@@ -1123,19 +1214,7 @@ def defended_positions(
     exclude_piece_id: str | None = None,
 ) -> frozenset[Position]:
     """Tập các giao điểm bị phòng không phe defender kiểm soát."""
-    positions = set()
-    for piece in state.pieces.values():
-        if piece.owner != defender or piece.carried_by is not None:
-            continue
-        if exclude_piece_id is not None and piece.id == exclude_piece_id:
-            continue
-        if piece.position is None:
-            continue
-        for dy, dx in anti_air_offsets(piece.piece_type, piece.is_heroic):
-            pos = (piece.position[0] + dy, piece.position[1] + dx)
-            if state.board.is_valid_position(pos):
-                positions.add(pos)
-    return frozenset(positions)
+    return _air_defense_positions(state, defender, exclude_piece_id, include_centers=False)
 
 
 def aa_danger_positions(
@@ -1145,15 +1224,7 @@ def aa_danger_positions(
     exclude_piece_id: str | None = None,
 ) -> frozenset[Position]:
     """Toàn bộ giao điểm vùng phòng không lẫn tọa độ đứng của đơn vị phòng không phe defender."""
-    danger = set(defended_positions(state, defender, exclude_piece_id=exclude_piece_id))
-    for piece in state.pieces.values():
-        if piece.owner != defender or piece.carried_by is not None or piece.position is None:
-            continue
-        if exclude_piece_id is not None and piece.id == exclude_piece_id:
-            continue
-        if piece.piece_type in (PieceType.ANTI_AIRCRAFT, PieceType.MISSILE, PieceType.NAVY):
-            danger.add(piece.position)
-    return frozenset(danger)
+    return _air_defense_positions(state, defender, exclude_piece_id, include_centers=True)
 
 
 def aa_transit_danger_positions(
@@ -1164,17 +1235,9 @@ def aa_transit_danger_positions(
     exclude_piece_id: str | None = None,
 ) -> frozenset[Position]:
     """Vùng phòng không chặn đường bay trước khi tới mục tiêu (loại trừ đơn vị phòng không đang phủ chính ô đích target_pos)."""
-    danger: set[Position] = set()
-    for piece in state.pieces.values():
-        if piece.owner != defender or piece.carried_by is not None or piece.position is None:
-            continue
-        if exclude_piece_id is not None and piece.id == exclude_piece_id:
-            continue
-        unit_danger = _unit_aa_danger_positions(state, piece)
-        if not unit_danger or target_pos in unit_danger:
-            continue
-        danger.update(unit_danger)
-    return frozenset(danger)
+    return _air_defense_positions(
+        state, defender, exclude_piece_id, include_centers=True, target_pos=target_pos
+    )
 
 
 def aa_escape_transit_positions(
@@ -1189,25 +1252,11 @@ def aa_escape_transit_positions(
     """Vùng phòng không chặn giao điểm trung gian trên đường bay của Máy bay.
 
     - Với đòn tấn công (is_capture_like): bỏ qua đơn vị phòng không bị nhắm đánh hoặc đang phủ chính ô đích (1 đổi 1 tại đích).
-    - Với đơn vị phòng không đang phủ sẵn `start_pos` (áp sát từ lượt trước): máy bay được phép bay thoát ra ngoài vùng phủ
-      của chính đơn vị đó miễn không bay xuyên trực tiếp qua ô đứng `piece.position` của nó.
+    - M6: chỉ điểm xuất phát được bỏ qua; mọi điểm trung gian vẫn chịu hỏa lực.
     """
-    danger: set[Position] = set()
-    for piece in state.pieces.values():
-        if piece.owner != defender or piece.carried_by is not None or piece.position is None:
-            continue
-        if exclude_piece_id is not None and piece.id == exclude_piece_id:
-            continue
-        unit_danger = _unit_aa_danger_positions(state, piece)
-        if not unit_danger:
-            continue
-        if is_capture_like and target_pos in unit_danger:
-            continue
-        if start_pos in unit_danger:
-            danger.add(piece.position)
-            continue
-        danger.update(unit_danger)
-    return frozenset(danger)
+    if is_capture_like:
+        return aa_transit_danger_positions(state, defender, target_pos, exclude_piece_id=exclude_piece_id)
+    return aa_danger_positions(state, defender)
 
 
 class AirDefenseEffect(Enum):

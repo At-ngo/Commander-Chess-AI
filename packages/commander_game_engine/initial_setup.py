@@ -14,6 +14,7 @@ from collections import Counter
 
 from .board import Board, Position
 from .game_state import GameState, Piece, PieceType, Player
+from . import native_backend
 
 
 # Tọa độ được chép nguyên theo bảng bố trí ban đầu trong tài liệu.
@@ -134,6 +135,8 @@ def create_initial_state() -> GameState:
     GameState cung cấp các giá trị mặc định khác như điểm/lượt/trạng thái ván
     theo định nghĩa hiện có; không tự thêm trường lạ vào model.
     """
+    if native_backend.ENGINE_BACKEND == "cpp":
+        return native_backend.initial_state()
     board = Board()
     pieces = create_initial_pieces(board)
     state = GameState(
