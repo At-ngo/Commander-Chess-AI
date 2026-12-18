@@ -16,7 +16,7 @@ import math
 import time
 from typing import Any
 
-from commander_game_engine import rules
+from commander_game_engine import native_backend, rules
 from commander_game_engine.actions import (
     ActionType,
     AtomicAction,
@@ -28,6 +28,7 @@ from commander_game_engine.game_state import GameState, PieceType, Player
 from commander_game_engine.move_generator import generate_legal_actions, has_legal_action
 
 from .base import AgentAction, BaseAgent, format_action_str
+from .native_search import cchef_config
 from .evaluation import (
     CCHEFEvaluator,
     DEFAULT_CCHEF_WEIGHTS,
@@ -67,6 +68,18 @@ class HeuristicAgent(BaseAgent):
         super().__init__(name=name, seed=seed, config=cfg)
 
         self.evaluator = CCHEFEvaluator(cfg)
+        backend = cfg.get("evaluation_backend", "auto")
+        if backend not in {"auto", "cpp", "python"}:
+            raise ValueError("evaluation_backend phải là auto, cpp hoặc python.")
+        self._native_evaluate_batch = None
+        if backend != "python" and native_backend.ENGINE_BACKEND == "cpp":
+            import commander_game_engine_native as native
+
+            self._native_evaluate_batch = getattr(native, "evaluate_cchef_batch", None)
+        if backend == "cpp" and self._native_evaluate_batch is None:
+            raise RuntimeError("Cần engine C++ và wheel native có evaluate_cchef_batch.")
+        self.evaluation_backend = "cpp" if self._native_evaluate_batch is not None else "python"
+        self._native_evaluation_config = cchef_config(self.evaluator) if self._native_evaluate_batch else None
         self.variant: str = self.evaluator.variant
         self.enabled_components: tuple[str, ...] = self.evaluator.enabled_features
         self.weights: dict[str, float] = dict(self.evaluator.raw_weights)
@@ -136,6 +149,54 @@ class HeuristicAgent(BaseAgent):
         transition_res: EngineResult,
         *,
         ply_steps: int = 1,
+    ) -> EvaluationBreakdown:
+        return self._evaluate_prepared([(next_state, transition_res)], perspective, ply_steps=ply_steps)[0]
+
+    def _evaluate_prepared(
+        self,
+        prepared: list[tuple[GameState, EngineResult]],
+        perspective: Player,
+        *,
+        ply_steps: int = 1,
+    ) -> list[EvaluationBreakdown]:
+        evaluate_batch = self._native_evaluate_batch
+        if evaluate_batch is None:
+            return [
+                self._evaluate_end_of_turn_python(state, perspective, result, ply_steps=ply_steps)
+                for state, result in prepared
+            ]
+
+        output = []
+        scored = evaluate_batch(
+            [native_backend.encode_state(state) for state, _ in prepared],
+            int(perspective == Player.BLUE),
+            self._native_evaluation_config,
+        )
+        for (state, result), (score, raw, normalized, weights, needs_resolution) in zip(
+            prepared, scored, strict=True,
+        ):
+            if needs_resolution or result.terminal_reason == "COMMANDER_CAPTURED":
+                # Keep the current mate distance and checkmate/stalemate precedence.
+                output.append(self._evaluate_end_of_turn_python(state, perspective, result, ply_steps=ply_steps))
+                continue
+            _, phase = self.evaluator.weights_for_state(state)
+            output.append(EvaluationBreakdown(
+                total_score=score,
+                is_terminal=False,
+                raw_components=dict(zip(FEATURE_NAMES, raw, strict=True)),
+                normalized_components=dict(zip(FEATURE_NAMES, normalized, strict=True)),
+                weights_used=dict(zip(FEATURE_NAMES, weights, strict=True)),
+                phase_info=phase,
+            ))
+        return output
+
+    def _evaluate_end_of_turn_python(
+        self,
+        next_state: GameState,
+        perspective: Player,
+        transition_res: EngineResult,
+        *,
+        ply_steps: int,
     ) -> EvaluationBreakdown:
         """Lượng giá trạng thái khi lượt vừa hoàn tất (kể cả kiểm tra Chiếu hết / Hòa bí chọn lọc)."""
         opp = opponent_of(perspective)
@@ -349,8 +410,9 @@ class HeuristicAgent(BaseAgent):
         scored: list[dict[str, Any]] = []
         compound_candidates: list[tuple[int, EngineResult]] = []
 
+        candidates: list[tuple[int, AgentAction]] = []
+        prepared: list[tuple[GameState, EngineResult]] = []
         for idx, action in enumerate(legal_actions):
-            astr = format_action_str(action)
             res = preview_action(state, action)
             if not res.accepted:
                 continue
@@ -364,9 +426,14 @@ class HeuristicAgent(BaseAgent):
                 eot_state.current_player = opp_persp
                 eot_state.turn_number += 1
                 eot_state.action_count += 1
-                bd = self._evaluate_end_of_turn(eot_state, perspective, res, ply_steps=1)
             else:
-                bd = self._evaluate_end_of_turn(next_state, perspective, res, ply_steps=1)
+                eot_state = next_state
+            candidates.append((idx, action))
+            prepared.append((eot_state, res))
+
+        evaluations = self._evaluate_prepared(prepared, perspective)
+        for (idx, action), (_, res), bd in zip(candidates, prepared, evaluations, strict=True):
+            astr = format_action_str(action)
             tc_info = compute_action_tc(state, res, perspective)
             co_zero = {
                 "initiative": 0.0,
@@ -395,7 +462,7 @@ class HeuristicAgent(BaseAgent):
             }
             scored.append(item)
 
-            if self.enable_compound_lookahead and next_state.compound_turn is not None and not bd.is_terminal:
+            if self.enable_compound_lookahead and res.state.compound_turn is not None and not bd.is_terminal:
                 compound_candidates.append((len(scored) - 1, res))
 
         # Mở rộng các phương án tổ hợp (CO on) nếu còn ngân sách thời gian
@@ -466,6 +533,7 @@ class HeuristicAgent(BaseAgent):
                 "agent_config_id": self.weight_config_id,
                 "weight_config_id": self.weight_config_id,
                 "heuristic_variant": self.variant,
+                "evaluator_backend": self.evaluation_backend,
                 "perspective": perspective.value,
                 "evaluation_basis": "post_action_perspective",
                 "normalization": self.normalization,
@@ -527,6 +595,7 @@ class HeuristicAgent(BaseAgent):
             "agent_config_id": self.weight_config_id,
             "weight_config_id": self.weight_config_id,
             "heuristic_variant": self.variant,
+            "evaluator_backend": self.evaluation_backend,
             "perspective": perspective.value,
             "evaluation_basis": eval_basis,
             "normalization": self.normalization,

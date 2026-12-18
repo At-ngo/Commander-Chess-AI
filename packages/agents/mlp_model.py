@@ -49,10 +49,10 @@ PIECE_TYPE_IDS: dict[PieceType, float] = {
     PieceType.ENGINEER: 0.1,
 }
 
-# Điểm vật chất chuẩn theo CCHEF
+# Điểm vật chất chuẩn theo engine.py
 PIECE_POINTS: dict[PieceType, float] = {
     PieceType.COMMANDER: 100.0,
-    PieceType.HEADQUARTERS: 50.0,
+    PieceType.HEADQUARTERS: 10.0,
     PieceType.AIRCRAFT: 40.0,
     PieceType.NAVY: 80.0,
     PieceType.ARTILLERY: 30.0,
@@ -65,22 +65,38 @@ PIECE_POINTS: dict[PieceType, float] = {
 }
 
 
-def pos_to_idx(pos: Position) -> int:
-    """Chuyển tọa độ (y, x) sang chỉ số nguyên từ 0 đến 131."""
+def canonicalize_pos(pos: Position, perspective: Player | None = None) -> Position:
+    """Chuyển tọa độ (y, x) về góc nhìn chuẩn hóa (quân ta luôn xuất phát phía y=0..4).
+
+    Bàn cờ Cờ Tư Lệnh đối xứng dọc hoàn toàn qua trục ngang (y' = 11 - y, giữ nguyên x
+    để Biển luôn ở cột x=0..1 và Ngầm sông ở x=5,7).
+    """
     y, x = pos
+    if perspective == Player.BLUE:
+        return (11 - int(y), int(x))
+    return (int(y), int(x))
+
+
+def pos_to_idx(pos: Position, perspective: Player | None = None) -> int:
+    """Chuyển tọa độ (y, x) sang chỉ số nguyên từ 0 đến 131."""
+    y, x = canonicalize_pos(pos, perspective)
     return int(y * 11 + x)
 
 
-def idx_to_pos(idx: int) -> Position:
+def idx_to_pos(idx: int, perspective: Player | None = None) -> Position:
     """Chuyển chỉ số nguyên sang tọa độ (y, x)."""
-    return (int(idx // 11), int(idx % 11))
+    y, x = int(idx // 11), int(idx % 11)
+    if perspective == Player.BLUE:
+        return (11 - y, x)
+    return (y, x)
 
 
 def encode_board_state(state: GameState, perspective: Player | None = None) -> np.ndarray:
     """Mã hóa GameState thành vector đặc trưng 553 chiều từ góc nhìn của `perspective`.
     
     Đặc tính:
-    - Bất biến góc nhìn (Perspective-invariant): Quân phe ta luôn nhận dấu dương (+), phe địch dấu âm (-).
+    - Bất biến góc nhìn (Perspective-invariant): Quân phe ta luôn nhận dấu dương (+), phe địch dấu âm (-),
+      và bàn cờ được lật dọc cho phe Xanh (y' = 11 - y) để vị trí xuất phát/tiến công đồng nhất.
     - Bao hàm đầy đủ: Quân cờ, Quân anh hùng, Phương tiện cõng quân, Địa hình, Tiến trình ván đấu, Cân bằng vật chất.
     """
     if perspective is None:
@@ -94,7 +110,7 @@ def encode_board_state(state: GameState, perspective: Player | None = None) -> n
     # 4. Kênh địa hình (Offset 396..527)
     for piece in state.pieces.values():
         if piece.position is not None and piece.carried_by is None:
-            idx = pos_to_idx(piece.position)
+            idx = pos_to_idx(piece.position, perspective=perspective)
             sign = 1.0 if piece.owner == perspective else -1.0
             p_val = PIECE_TYPE_IDS.get(piece.piece_type, 0.1)
 
@@ -104,11 +120,11 @@ def encode_board_state(state: GameState, perspective: Player | None = None) -> n
             if piece.cargo:
                 vec[264 + idx] = sign * (len(piece.cargo) / 2.0)
 
-    # 4. Địa hình tĩnh
+    # 4. Địa hình tĩnh (đối xứng dọc, vẫn ánh xạ qua canonicalize_pos để nhất quán)
     board = state.board
     for y in range(12):
         for x in range(11):
-            idx = y * 11 + x
+            idx = pos_to_idx((y, x), perspective=perspective)
             region = board.get_region(y, x)
             if region == Terrain.LAND:
                 t_val = 1.0
@@ -155,7 +171,7 @@ def encode_board_state(state: GameState, perspective: Player | None = None) -> n
     return vec
 
 
-def encode_action_to_index(action: Any) -> int:
+def encode_action_to_index(action: Any, perspective: Player | None = None) -> int:
     """Mã hóa một hành động AtomicAction hoặc TurnCommand sang chỉ số từ 0 đến 17.425."""
     if isinstance(action, TurnCommand):
         if action.command_type == TurnCommandType.CONFIRM_DEPLOYMENT:
@@ -163,22 +179,25 @@ def encode_action_to_index(action: Any) -> int:
         return 1
 
     if isinstance(action, AtomicAction):
-        start_idx = pos_to_idx(action.start) if action.start is not None else 0
-        end_idx = pos_to_idx(action.end) if action.end is not None else start_idx
+        start_idx = pos_to_idx(action.start, perspective=perspective) if action.start is not None else 0
+        end_idx = pos_to_idx(action.end, perspective=perspective) if action.end is not None else start_idx
         # Chỉ số từ 2 đến 17425
         return 2 + (start_idx * 132 + end_idx)
 
     return 1
 
 
-def get_legal_action_mask(legal_actions: Sequence[Any]) -> np.ndarray:
+def get_legal_action_mask(
+    legal_actions: Sequence[Any],
+    perspective: Player | None = None,
+) -> np.ndarray:
     """Tạo mặt nạ nhị phân (boolean mask) kích thước 17.426.
     
     True cho hành động hợp lệ, False cho hành động không hợp lệ.
     """
     mask = np.zeros(ACTION_SPACE_SIZE, dtype=bool)
     for act in legal_actions:
-        idx = encode_action_to_index(act)
+        idx = encode_action_to_index(act, perspective=perspective)
         if 0 <= idx < ACTION_SPACE_SIZE:
             mask[idx] = True
     return mask
@@ -297,13 +316,15 @@ def load_mlp_checkpoint(
         raise RuntimeError("PyTorch is required to load checkpoints")
     payload = torch.load(filepath, map_location=device, weights_only=False)
     cls_name = payload.get("model_class", model_type)
+    meta = payload.get("metadata") or {}
+    hidden_dim = int(meta.get("hidden_dim", 256))
 
     if cls_name == "ValueMLP":
-        model = ValueMLP(input_dim=input_dim)
+        model = ValueMLP(input_dim=input_dim, hidden_dim=hidden_dim)
     elif cls_name == "PolicyMLP":
-        model = PolicyMLP(input_dim=input_dim)
+        model = PolicyMLP(input_dim=input_dim, hidden_dim=hidden_dim)
     elif cls_name == "DualMLP":
-        model = DualMLP(input_dim=input_dim)
+        model = DualMLP(input_dim=input_dim, hidden_dim=hidden_dim)
     else:
         raise ValueError(f"Unknown model class: {cls_name}")
 

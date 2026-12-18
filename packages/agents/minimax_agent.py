@@ -24,6 +24,7 @@ from commander_game_engine.move_generator import generate_legal_actions
 from commander_game_engine import rules
 
 from .base import AgentAction, BaseAgent, format_action_str
+from . import native_search
 from .evaluation import (
     CCHEFEvaluator,
     DEFAULT_CCHEF_WEIGHTS,
@@ -86,6 +87,7 @@ class MinimaxAgent(BaseAgent):
             int(cfg["candidate_k"]) if cfg.get("candidate_k") is not None else None
         )
         self.tie_breaking: str = str(cfg.get("tie_breaking", "random")).lower()
+        self.search_profile = cfg.get("search_profile")
 
         eval_cfg = cfg.get("evaluator_config") or cfg.get("evaluator")
         if not eval_cfg:
@@ -165,6 +167,7 @@ class MinimaxAgent(BaseAgent):
 
         # Tùy chọn thu hẹp ứng viên (Candidate Pruning / Beam sampling nếu được cấu hình)
         actions_to_explore = legal_actions
+        previews: dict[AgentAction, EngineResult] = {}
         if self.candidate_k is not None and len(legal_actions) > self.candidate_k:
             scored_candidates = []
             for act in legal_actions:
@@ -175,12 +178,15 @@ class MinimaxAgent(BaseAgent):
                 sc_fast, _, _ = self.evaluator.evaluate_state(
                     res_fast.state, state.current_player
                 )
-                scored_candidates.append((sc_fast, act))
+                scored_candidates.append((sc_fast, act, res_fast))
             if scored_candidates:
                 scored_candidates.sort(key=lambda x: x[0], reverse=True)
-                actions_to_explore = [a for _, a in scored_candidates[: self.candidate_k]]
+                selected = scored_candidates[: self.candidate_k]
+                actions_to_explore = [action for _, action, _ in selected]
+                previews = {action: result for _, action, result in selected}
             else:
                 actions_to_explore = legal_actions[: self.candidate_k]
+            scored_candidates.clear()
 
         if is_maximizing:
             max_eval = -float("inf")
@@ -188,7 +194,7 @@ class MinimaxAgent(BaseAgent):
             equal_actions: list[AgentAction] = []
 
             for action in actions_to_explore:
-                res = preview_action(state, action)
+                res = previews.get(action) or preview_action(state, action)
                 next_state = res.state
 
                 terminal_winner = res.winner or self._resolve_winner(next_state)
@@ -236,7 +242,7 @@ class MinimaxAgent(BaseAgent):
             equal_actions = []
 
             for action in actions_to_explore:
-                res = preview_action(state, action)
+                res = previews.get(action) or preview_action(state, action)
                 next_state = res.state
 
                 terminal_winner = res.winner or self._resolve_winner(next_state)
@@ -285,20 +291,32 @@ class MinimaxAgent(BaseAgent):
         t0 = time.perf_counter()
         self.nodes_visited = 0
         self.budget_exceeded = False
+        telemetry: dict[str, Any] = {}
 
         deadline: float | None = None
         time_limit = kwargs.get("move_timeout_ms") or self.time_budget_ms
         if time_limit and float(time_limit) > 0:
             deadline = t0 + (float(time_limit) / 1000.0) * 0.90
 
-        best_score, chosen_action = self._minimax(
-            state=state,
-            depth=self.depth,
-            is_maximizing=True,
-            perspective=state.current_player,
-            deadline_ts=deadline,
-            ply_from_root=0,
-        )
+        if native_search.SEARCH_BACKEND == "cpp":
+            best_score, chosen_action, self.nodes_visited, _, self.budget_exceeded = native_search.search(
+                state, self.evaluator, depth=self.depth, max_nodes=self.max_nodes,
+                candidate_k=self.candidate_k, deadline=deadline,
+                random_ties=self.rng if self.tie_breaking == "random" else None,
+                search_profile=self.search_profile, telemetry=telemetry,
+                move_ordering=True,
+            )
+        else:
+            if self.search_profile is not None:
+                raise RuntimeError("Minimax tối ưu yêu cầu COMMANDER_CHESS_SEARCH=cpp.")
+            best_score, chosen_action = self._minimax(
+                state=state,
+                depth=self.depth,
+                is_maximizing=True,
+                perspective=state.current_player,
+                deadline_ts=deadline,
+                ply_from_root=0,
+            )
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         nps = (self.nodes_visited / (elapsed_ms / 1000.0)) if elapsed_ms > 0 else 0.0
@@ -318,7 +336,10 @@ class MinimaxAgent(BaseAgent):
             "budget_exceeded": self.budget_exceeded,
             "evaluated_states_count": self.nodes_visited,
             "evaluator_variant": self.evaluator.variant,
+            "search_backend": native_search.SEARCH_BACKEND,
+            "evaluator_backend": native_search.EVALUATOR_BACKEND if native_search.SEARCH_BACKEND == "cpp" else "python",
             "candidate_k": self.candidate_k,
+            **telemetry,
         }
         return chosen_action, custom_metadata
 

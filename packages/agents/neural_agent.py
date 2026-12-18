@@ -22,8 +22,8 @@ except ImportError:
     torch = None
 
 from commander_game_engine.actions import AtomicAction, TurnCommand
-from commander_game_engine.engine import apply_action, apply_turn_command
-from commander_game_engine.game_state import GameState, Player
+from commander_game_engine.engine import preview_action
+from commander_game_engine.game_state import GameState, GameStatus, Player
 
 from .base import (
     AgentAction,
@@ -83,13 +83,29 @@ class MLPValueAgent(BaseAgent):
             self.model = ValueMLP(input_dim=FEATURE_DIM).to(self.device)
             self.model.eval()
 
+        if isinstance(self.model, PolicyMLP):
+            raise ValueError(
+                "MLPValueAgent yêu cầu ValueMLP hoặc DualMLP, nhưng nhận được checkpoint PolicyMLP. "
+                "Hãy dùng MLPPolicyAgent (hoặc agent_key='neural_policy')."
+            )
+
     @property
     def algorithm(self) -> str:
         return "mlp_value"
 
     @property
     def version(self) -> str:
-        return "1.0.0"
+        return "1.1.0"
+
+    @staticmethod
+    def _terminal_score(state: GameState, perspective: Player) -> float | None:
+        if state.game_status == GameStatus.ONGOING:
+            return None
+        if state.game_status == GameStatus.RED_WIN:
+            return 10.0 if perspective == Player.RED else -10.0
+        if state.game_status == GameStatus.BLUE_WIN:
+            return 10.0 if perspective == Player.BLUE else -10.0
+        return 0.0
 
     def _choose_action(
         self,
@@ -101,49 +117,60 @@ class MLPValueAgent(BaseAgent):
         if len(legal_actions) == 1:
             return legal_actions[0], {"reason": "forced_move", "eval": 0.0}
 
-        # Mô phỏng nhanh trạng thái kế tiếp cho từng nước đi hợp lệ
         curr_player = state.current_player
-        feature_batch = []
-        valid_candidates = []
+        feature_batch: list[np.ndarray] = []
+        valid_candidates: list[AtomicAction | TurnCommand] = []
+        eval_indices: list[int] = []
+        eval_signs: list[float] = []
+        values: list[float] = []
 
         for act in legal_actions:
             try:
-                # Mô phỏng áp dụng nước đi để lấy trạng thái kế tiếp
-                if isinstance(act, TurnCommand):
-                    res = apply_turn_command(state, act)
+                res = preview_action(state, act)
+                if not res.accepted or res.state is None:
+                    continue
+                actual_st = res.state
+                term_val = self._terminal_score(actual_st, curr_player)
+                if term_val is not None:
+                    values.append(term_val)
                 else:
-                    res = apply_action(state, act)
-
-                actual_st = res.state if (res.accepted and res.state is not None) else state
-                feat = encode_board_state(actual_st, perspective=curr_player)
-                feature_batch.append(feat)
+                    # Đánh giá theo góc nhìn bên sắp đi ở actual_st để khớp phân phối huấn luyện (Negamax)
+                    next_p = actual_st.current_player
+                    eval_indices.append(len(valid_candidates))
+                    eval_signs.append(1.0 if next_p == curr_player else -1.0)
+                    feature_batch.append(encode_board_state(actual_st, perspective=next_p))
+                    values.append(0.0)
                 valid_candidates.append(act)
             except Exception:
-                # Nếu có lỗi bất ngờ khi mô phỏng, bỏ qua ứng viên đó
                 continue
 
         if not valid_candidates:
-            # Fallback an toàn về nước đi đầu tiên
             valid_candidates = list(legal_actions)
             feature_batch = [encode_board_state(state, perspective=curr_player) for _ in valid_candidates]
+            eval_indices = list(range(len(valid_candidates)))
+            eval_signs = [1.0] * len(valid_candidates)
+            values = [0.0] * len(valid_candidates)
 
-        # Đánh giá hàng loạt (Batch Inference) trên GPU/CPU
-        x_tensor = torch.from_numpy(np.stack(feature_batch)).float().to(self.device)
-        with torch.no_grad():
-            values = self.model(x_tensor).cpu().numpy().tolist()
+        if feature_batch:
+            x_tensor = torch.from_numpy(np.stack(feature_batch)).float().to(self.device)
+            with torch.no_grad():
+                out = self.model(x_tensor)
+                if isinstance(out, tuple):
+                    out = out[1]
+                pred_vals = out.detach().cpu().numpy().reshape(-1).tolist()
+            for idx, sign, v in zip(eval_indices, eval_signs, pred_vals):
+                values[idx] = sign * float(v)
 
-        # Chọn nước đi mang lại điểm lượng giá cao nhất
         best_val = -float("inf")
         best_act = valid_candidates[0]
 
         for act, val in zip(valid_candidates, values):
-            # Tie-break tất định bằng chuỗi định dạng
             if val > best_val or (val == best_val and format_action_str(act) < format_action_str(best_act)):
                 best_val = val
                 best_act = act
 
         return best_act, {
-            "model_type": "ValueMLP",
+            "model_type": self.model.__class__.__name__,
             "predicted_value": float(best_val),
             "candidates_evaluated": len(valid_candidates),
             "device": self.device,
@@ -189,13 +216,18 @@ class MLPPolicyAgent(BaseAgent):
             self.model = PolicyMLP(input_dim=FEATURE_DIM, action_dim=ACTION_SPACE_SIZE).to(self.device)
             self.model.eval()
 
+        if isinstance(self.model, ValueMLP):
+            raise ValueError(
+                "MLPPolicyAgent yêu cầu PolicyMLP hoặc DualMLP, nhưng nhận được checkpoint ValueMLP."
+            )
+
     @property
     def algorithm(self) -> str:
         return "mlp_policy"
 
     @property
     def version(self) -> str:
-        return "1.0.0"
+        return "1.1.0"
 
     def _choose_action(
         self,
@@ -206,21 +238,27 @@ class MLPPolicyAgent(BaseAgent):
         if len(legal_actions) == 1:
             return legal_actions[0], {"reason": "forced_move", "confidence": 1.0}
 
-        # 1. Mã hóa trạng thái và Action Mask
-        feat = encode_board_state(state, perspective=state.current_player)
-        mask = get_legal_action_mask(legal_actions)
+        curr_player = state.current_player
+        # 1. Mã hóa trạng thái và Action Mask theo góc nhìn chuẩn hóa
+        feat = encode_board_state(state, perspective=curr_player)
+        mask = get_legal_action_mask(legal_actions, perspective=curr_player)
 
         # 2. Suy luận Policy trên mô hình
         x_tensor = torch.from_numpy(feat).unsqueeze(0).float().to(self.device)
         mask_tensor = torch.from_numpy(mask).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
-            probs = self.model.predict_probs(x_tensor, mask_tensor).squeeze(0).cpu().numpy()
+            if hasattr(self.model, "predict_probs"):
+                probs = self.model.predict_probs(x_tensor, mask_tensor).squeeze(0).cpu().numpy()
+            else:
+                out = self.model(x_tensor, mask_tensor)
+                logits = out[0] if isinstance(out, tuple) else out
+                probs = torch.softmax(logits, dim=-1).squeeze(0).cpu().numpy()
 
         # 3. Lấy xác suất của từng nước đi hợp lệ
         act_probs = []
         for act in legal_actions:
-            idx = encode_action_to_index(act)
+            idx = encode_action_to_index(act, perspective=curr_player)
             p = float(probs[idx]) if 0 <= idx < ACTION_SPACE_SIZE else 0.0
             act_probs.append((act, p))
 
@@ -235,12 +273,14 @@ class MLPPolicyAgent(BaseAgent):
         if self.mode == "sample" and self.rng is not None:
             chosen_idx = self.rng.choices(range(len(act_probs)), weights=norm_probs, k=1)[0]
             chosen_act, chosen_p = act_probs[chosen_idx]
-        else:  # 'greedy'
-            best_idx = int(np.argmax(norm_probs))
-            chosen_act, chosen_p = act_probs[best_idx]
+        else:  # 'greedy' với tie-break tất định
+            chosen_act, chosen_p = max(
+                zip((a for a, _ in act_probs), norm_probs),
+                key=lambda item: (item[1], -len(format_action_str(item[0]))),
+            )
 
         return chosen_act, {
-            "model_type": "PolicyMLP",
+            "model_type": self.model.__class__.__name__,
             "policy_prob": float(chosen_p),
             "selection_mode": self.mode,
             "legal_actions_count": len(legal_actions),
@@ -304,9 +344,10 @@ class DualMLPAgent(BaseAgent):
         if len(legal_actions) == 1:
             return legal_actions[0], {"reason": "forced_move"}
 
+        curr_player = state.current_player
         # 1. Tính Policy xác suất từ trạng thái hiện tại
-        feat = encode_board_state(state, perspective=state.current_player)
-        mask = get_legal_action_mask(legal_actions)
+        feat = encode_board_state(state, perspective=curr_player)
+        mask = get_legal_action_mask(legal_actions, perspective=curr_player)
 
         x_tensor = torch.from_numpy(feat).unsqueeze(0).float().to(self.device)
         mask_tensor = torch.from_numpy(mask).unsqueeze(0).to(self.device)
@@ -315,16 +356,54 @@ class DualMLPAgent(BaseAgent):
             logits, curr_v = self.model(x_tensor, mask_tensor)
             probs = torch.softmax(logits, dim=-1).squeeze(0).cpu().numpy()
 
-        # 2. Đánh giá kết hợp điểm số Policy và Value Lookahead
-        best_score = -float("inf")
-        best_act = legal_actions[0]
+        # 2. Đánh giá 1-ply Value Lookahead kết hợp Policy Prior
+        next_feats: list[np.ndarray] = []
+        valid_candidates: list[AtomicAction | TurnCommand] = []
+        eval_indices: list[int] = []
+        eval_signs: list[float] = []
+        next_vals: list[float] = []
 
         for act in legal_actions:
-            idx = encode_action_to_index(act)
-            p_val = float(probs[idx]) if 0 <= idx < ACTION_SPACE_SIZE else 0.0
+            try:
+                res = preview_action(state, act)
+                if not res.accepted or res.state is None:
+                    continue
+                term_val = MLPValueAgent._terminal_score(res.state, curr_player)
+                if term_val is not None:
+                    next_vals.append(term_val)
+                else:
+                    next_p = res.state.current_player
+                    eval_indices.append(len(valid_candidates))
+                    eval_signs.append(1.0 if next_p == curr_player else -1.0)
+                    next_feats.append(encode_board_state(res.state, perspective=next_p))
+                    next_vals.append(0.0)
+                valid_candidates.append(act)
+            except Exception:
+                continue
 
-            # Điểm kết hợp
-            score = self.policy_weight * p_val
+        if not valid_candidates:
+            valid_candidates = list(legal_actions)
+            next_vals = [0.0] * len(valid_candidates)
+        elif next_feats:
+            nx_tensor = torch.from_numpy(np.stack(next_feats)).float().to(self.device)
+            with torch.no_grad():
+                _, v_batch = self.model(nx_tensor, None)
+                pred_vals = v_batch.detach().cpu().numpy().reshape(-1).tolist()
+            for idx, sign, v in zip(eval_indices, eval_signs, pred_vals):
+                next_vals[idx] = sign * float(v)
+
+        best_score = -float("inf")
+        best_act = valid_candidates[0]
+
+        for act, v_next in zip(valid_candidates, next_vals):
+            idx = encode_action_to_index(act, perspective=curr_player)
+            p_val = float(probs[idx]) if 0 <= idx < ACTION_SPACE_SIZE else 0.0
+            # Chuyển v_next từ [-1, 1] về [0, 1] để cân bằng với p_val; trạng thái thắng/thua giữ ưu tiên tuyệt đối
+            if abs(v_next) > 2.0:
+                score = v_next
+            else:
+                v_unit = 0.5 * (v_next + 1.0)
+                score = self.policy_weight * p_val + (1.0 - self.policy_weight) * v_unit
             if score > best_score or (score == best_score and format_action_str(act) < format_action_str(best_act)):
                 best_score = score
                 best_act = act

@@ -17,7 +17,7 @@ from commander_game_engine.actions import ActionType, AtomicAction
 from commander_game_engine.board import Position
 from commander_game_engine.engine import preview_action
 from commander_game_engine.game_state import GameState, Piece, PieceType, Player
-from commander_game_engine.move_generator import has_legal_action
+from commander_game_engine.move_generator import generate_legal_actions, has_legal_action
 
 from .context import (
     EvalContext,
@@ -286,7 +286,10 @@ def _compute_active_check_risk(ctx: EvalContext, defender: Player) -> float:
         return 0.0
 
     temp_state = _lightweight_turn_copy(ctx.state, defender)
-    candidates = _generate_targeted_defense_candidates(ctx, temp_state, defender, checkers, cmd)
+    if len(checkers) > 1:
+        candidates = generate_legal_actions(temp_state)
+    else:
+        candidates = _generate_targeted_defense_candidates(ctx, temp_state, defender, checkers, cmd)
 
     can_certify_legal = (
         ctx.state.compound_turn is None

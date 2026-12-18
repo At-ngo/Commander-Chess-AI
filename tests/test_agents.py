@@ -12,6 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT / "packages") not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT / "packages"))
 
+from commander_game_engine.game_state import Player
 from commander_game_engine.initial_setup import create_initial_state
 from commander_game_engine.move_generator import generate_legal_actions
 from agents import (
@@ -20,6 +21,18 @@ from agents import (
     NoLegalActionsError,
     RandomAgent,
 )
+from agents.mlp_model import (
+    ACTION_SPACE_SIZE,
+    FEATURE_DIM,
+    DualMLP,
+    PolicyMLP,
+    ValueMLP,
+    encode_action_to_index,
+    encode_board_state,
+    get_legal_action_mask,
+    save_mlp_checkpoint,
+)
+from agents.neural_agent import DualMLPAgent, MLPPolicyAgent, MLPValueAgent
 
 
 class TestRandomAgent(unittest.TestCase):
@@ -119,6 +132,65 @@ class TestMinimaxAgent(unittest.TestCase):
 
         self.assertEqual(self.state.current_player, state_before.current_player)
         self.assertEqual(len(self.state.pieces), len(state_before.pieces))
+
+
+class TestNeuralAgents(unittest.TestCase):
+    """Kiểm thử mô hình MLP, mã hóa góc nhìn chuẩn hóa và các tác tử Neural Network."""
+
+    def setUp(self) -> None:
+        self.state = create_initial_state()
+        self.legal_actions = generate_legal_actions(self.state)
+
+    def test_perspective_canonical_encoding(self) -> None:
+        """Ở thế xuất phát đối xứng, kênh bàn cờ của Đỏ và Xanh phải khớp nhau hoàn toàn."""
+        feat_red = encode_board_state(self.state, perspective=Player.RED)
+        feat_blue = encode_board_state(self.state, perspective=Player.BLUE)
+        self.assertEqual(feat_red.shape, (FEATURE_DIM,))
+        self.assertEqual(feat_blue.shape, (FEATURE_DIM,))
+        self.assertGreater(int((feat_red[:132] != 0).sum()), 30)
+        self.assertTrue((feat_red[:528] == feat_blue[:528]).all())
+
+    def test_action_masking_with_perspective(self) -> None:
+        """Action Masking hỗ trợ chuẩn hóa cả hai phe mà vẫn giữ nguyên kích thước 17.426."""
+        mask_red = get_legal_action_mask(self.legal_actions, perspective=Player.RED)
+        mask_blue = get_legal_action_mask(self.legal_actions, perspective=Player.BLUE)
+        self.assertEqual(mask_red.shape, (ACTION_SPACE_SIZE,))
+        self.assertGreater(int(mask_red.sum()), 0)
+        self.assertGreater(int(mask_blue.sum()), 0)
+        for act in self.legal_actions:
+            self.assertTrue(mask_red[encode_action_to_index(act, perspective=Player.RED)])
+
+    def test_neural_agents_select_legal_actions_and_reject_mismatched_ckpt(self) -> None:
+        """ValueMLP, PolicyMLP và DualMLPAgent chọn nước hợp lệ và từ chối checkpoint sai loại."""
+        import importlib.util
+        import tempfile
+
+        if importlib.util.find_spec("torch") is None:
+            self.skipTest("PyTorch is not installed in this Python environment.")
+
+        for agent in (
+            MLPValueAgent(name="Val", device="cpu", seed=42),
+            MLPPolicyAgent(name="Pol", device="cpu", seed=42),
+            DualMLPAgent(name="Dual", device="cpu", seed=42),
+        ):
+            dec = agent.select_action(self.state, self.legal_actions)
+            self.assertIn(dec.action, self.legal_actions)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pol_ckpt = Path(tmpdir) / "pol.pt"
+            save_mlp_checkpoint(PolicyMLP(), pol_ckpt, metadata={"hidden_dim": 256})
+            with self.assertRaises(ValueError):
+                MLPValueAgent(checkpoint_path=pol_ckpt, device="cpu")
+
+            val_ckpt = Path(tmpdir) / "val.pt"
+            save_mlp_checkpoint(ValueMLP(), val_ckpt, metadata={"hidden_dim": 256})
+            with self.assertRaises(ValueError):
+                MLPPolicyAgent(checkpoint_path=val_ckpt, device="cpu")
+
+            dual_ckpt = Path(tmpdir) / "dual.pt"
+            save_mlp_checkpoint(DualMLP(), dual_ckpt, metadata={"hidden_dim": 256})
+            dual_ag = DualMLPAgent(checkpoint_path=dual_ckpt, device="cpu", seed=42)
+            self.assertIn(dual_ag.select_action(self.state, self.legal_actions).action, self.legal_actions)
 
 
 if __name__ == "__main__":
