@@ -536,16 +536,6 @@ export const Statistics: React.FC<StatisticsProps> = ({ lang }) => {
             <span className="badge">1.200 {lang === 'vi' ? 'ván Round-Robin' : 'Round-Robin matches'}</span>
           </div>
 
-          {/* Optimal Weights Formula */}
-          <div className={styles.formulaBox}>
-            <span className={styles.formulaTitle}>
-              {lang === 'vi' ? 'Bộ Trọng Số CCHEF Tối Ưu Qua Grid Search (Biến thể H6):' : 'Optimal CCHEF Grid Search Weights (Variant H6):'}
-            </span>
-            <div className={styles.formulaText}>
-              w* = [ M: 0.30 (Vật chất) | K: 0.30 (An toàn Tư lệnh) | Q: 0.10 (Tiềm năng chiếu) | P: 0.10 (Địa hình) | C: 0.05 (Cơ động) | D: 0.05 (Triển khai) | T: 0.10 (Rủi ro) ]
-            </div>
-          </div>
-
           {/* Table 09 */}
           <div className={styles.tableWrapper}>
             <table className={styles.table}>

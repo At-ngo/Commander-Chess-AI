@@ -35,6 +35,11 @@ import { gameRuleText } from './i18n/gameRules';
 import { Language, translations } from './i18n';
 import styles from './App.module.css';
 
+async function getReadyAgentIds(): Promise<string[]> {
+  const { agents } = await apiClient.getAgents();
+  return agents.filter((agent) => agent.status === 'READY').map((agent) => agent.agent_id);
+}
+
 function normalizePieces(raw: PieceState[]): PieceState[] {
   const posFixed = raw.map((p) => {
     if (p.is_alive && p.carried_by_id) {
@@ -152,6 +157,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<string>('home');
   const [gameMode, setGameMode] = useState<GameMode>('HUMAN_VS_AI');
   const [isAiThinking, setIsAiThinking] = useState<boolean>(false);
+  const [aiDecisionFailed, setAiDecisionFailed] = useState(false);
   const [pieces, setPieces] = useState<PieceState[]>(() => getInitialPieces());
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(null);
   const [sideToMove, setSideToMove] = useState<Side>('RED');
@@ -175,6 +181,7 @@ export const App: React.FC = () => {
   // Agent Selection and AI vs AI Spectator states
   const [humanSide, setHumanSide] = useState<Side>('RED');
   const [opponentAgentId, setOpponentAgentId] = useState<string>('RULE_BASED_AGENT');
+  const [readyAgentIds, setReadyAgentIds] = useState<string[]>([]);
   const [redAgentId, setRedAgentId] = useState<string>('RULE_BASED_AGENT');
   const [blueAgentId, setBlueAgentId] = useState<string>('HEURISTIC_AGENT');
   const [isAiVsAiPlaying, setIsAiVsAiPlaying] = useState<boolean>(false);
@@ -267,33 +274,19 @@ export const App: React.FC = () => {
 
   const t = translations[lang];
 
-  const agentOptions = [
+  const knownAgents = [
     { id: 'RULE_BASED_AGENT', label: t.game.agentRuleBased },
     { id: 'HEURISTIC_AGENT', label: t.game.agentHeuristic },
     { id: 'RANDOM_AGENT', label: t.game.agentRandom },
     { id: 'MINIMAX_AGENT', label: t.game.agentMinimax },
     { id: 'ALPHA_BETA_AGENT', label: t.game.agentAlphaBeta },
     { id: 'ALPHA_BETA_D3_AGENT', label: t.game.agentAlphaBetaD3 },
+    { id: 'ALPHA_BETA_D6_AGENT', label: t.game.agentAlphaBetaD6 },
   ];
+  const agentOptions = knownAgents.filter(({ id }) => readyAgentIds.includes(id));
 
-  const getAgentDisplayName = (agentId: string) => {
-    switch (agentId) {
-      case 'RULE_BASED_AGENT':
-        return t.game.agentRuleBased;
-      case 'HEURISTIC_AGENT':
-        return t.game.agentHeuristic;
-      case 'RANDOM_AGENT':
-        return t.game.agentRandom;
-      case 'MINIMAX_AGENT':
-        return t.game.agentMinimax;
-      case 'ALPHA_BETA_AGENT':
-        return t.game.agentAlphaBeta;
-      case 'ALPHA_BETA_D3_AGENT':
-        return t.game.agentAlphaBetaD3;
-      default:
-        return agentId;
-    }
-  };
+  const getAgentDisplayName = (agentId: string) =>
+    agentOptions.find(({ id }) => id === agentId)?.label ?? agentId;
 
   useEffect(() => {
     localStorage.setItem('commander_chess_lang', lang);
@@ -304,14 +297,21 @@ export const App: React.FC = () => {
     let isMounted = true;
     const probe = async () => {
       try {
-        const res = await apiClient.checkHealth();
+        const [res, ready] = await Promise.all([apiClient.checkHealth(), getReadyAgentIds()]);
         if (res.status === 'ok' && isMounted) {
+          setReadyAgentIds(ready);
+          const requested = new URLSearchParams(window.location.search).get('opponent');
+          const chosen = knownAgents.find(({ id }) => id === requested && ready.includes(id))?.id;
           const session = await apiClient.createGame({
             mode: 'HUMAN_VS_AI',
             player_side: 'RED',
-            blue_agent_id: 'RULE_BASED_AGENT',
+            blue_agent_id: chosen ?? 'RULE_BASED_AGENT',
           });
           if (isMounted && gameSessionIdRef.current === null && resetNonceRef.current === 0) {
+            if (chosen) {
+              setOpponentAgentId(chosen);
+              setActiveTab('play');
+            }
             setBackendOnline(true);
             syncGameSessionId(session.game_id);
             syncStateVersion(session.state_version, session.legal_actions);
@@ -556,16 +556,15 @@ export const App: React.FC = () => {
 
   };
 
+  const currentAgentId = gameMode === 'AI_VS_AI'
+    ? (sideToMove === 'RED' ? redAgentId : blueAgentId)
+    : opponentAgentId;
+
   const triggerAiStep = async () => {
     if (status === 'GAME_OVER' || isAiThinking || isReviewingPast) return;
+    setAiDecisionFailed(false);
     setIsAiThinking(true);
     const actingSide = sideToMove;
-    const currentAgentId =
-      gameMode === 'AI_VS_AI'
-        ? actingSide === 'RED'
-          ? redAgentId
-          : blueAgentId
-        : opponentAgentId;
     const effectiveTimeBudgetMs = gameMode === 'AI_VS_AI' ? aiVsAiTimeBudgetMs : null;
 
     const sessionIdAtCall = gameSessionIdRef.current;
@@ -728,8 +727,14 @@ export const App: React.FC = () => {
         setSideToMove(aiRes.game_state.side_to_move);
       }
     } catch (err) {
+      if (resetNonceRef.current !== nonceAtCall) return;
+      if (err instanceof ApiError && ['AGENT_INTERNAL_ERROR', 'AGENT_NOT_FOUND'].includes(err.code)) {
+        setIsAiVsAiPlaying(false);
+        setAiDecisionFailed(true);
+        return;
+      }
       console.error('Lỗi khi thực thi nước đi AI:', err);
-      if (err instanceof ApiError && backendOnline && sessionIdAtCall && resetNonceRef.current === nonceAtCall) {
+      if (err instanceof ApiError && backendOnline && sessionIdAtCall) {
         try {
           const fresh = await apiClient.getGame(sessionIdAtCall);
           if (resetNonceRef.current !== nonceAtCall) return;
@@ -768,7 +773,7 @@ export const App: React.FC = () => {
     if (status !== 'IN_PROGRESS' || !isBoardView || isReviewingPast) return;
     if (!backendOnline || !gameSessionId) return;
     const aiSide: Side = humanSide === 'RED' ? 'BLUE' : 'RED';
-    if (gameMode === 'HUMAN_VS_AI' && sideToMove === aiSide && !isAiThinking) {
+    if (gameMode === 'HUMAN_VS_AI' && sideToMove === aiSide && !isAiThinking && !aiDecisionFailed) {
       const timer = setTimeout(() => {
         triggerAiStep();
       }, 600);
@@ -781,6 +786,7 @@ export const App: React.FC = () => {
     status,
     activeTab,
     isAiThinking,
+    aiDecisionFailed,
     activeCompound,
     isReviewingPast,
     gameSessionId,
@@ -944,8 +950,9 @@ export const App: React.FC = () => {
     const id = gameSessionIdRef.current;
     if (!id) return handleResetBoard();
     try {
-      const gs = await apiClient.getGame(id);
+      const [gs, ready] = await Promise.all([apiClient.getGame(id), getReadyAgentIds()]);
       if (gameSessionIdRef.current !== id) return;
+      setReadyAgentIds(ready);
       syncStateVersion(gs.state_version, gs.legal_actions);
       const next = normalizePieces(gs.pieces);
       setPieces(next);
@@ -974,15 +981,14 @@ export const App: React.FC = () => {
 
   const handleResetBoard = async (
     newMode?: GameMode,
-    newHumanSide?: Side,
-    newOpponentAgentId?: string
+    selection: { humanSide?: Side; opponent?: string; red?: string; blue?: string } = {}
   ) => {
     const modeToUse = newMode || gameMode;
+    const newHumanSide = selection.humanSide;
     const humanSideToUse = newHumanSide || humanSide;
-    const agentToUse = newOpponentAgentId || opponentAgentId;
+    const agentToUse = selection.opponent ?? opponentAgentId;
     if (newMode) setGameMode(newMode);
     if (newHumanSide) setHumanSide(newHumanSide);
-    if (newOpponentAgentId) setOpponentAgentId(newOpponentAgentId);
     if (newMode && newMode !== 'HUMAN_VS_AI') {
       setBoardFlipped(false);
     } else if (newHumanSide) {
@@ -1009,24 +1015,26 @@ export const App: React.FC = () => {
     setMatchSeconds(0);
     syncStateVersion(1, []);
     setIsAiThinking(false);
+    setAiDecisionFailed(false);
     resetNonceRef.current += 1;
     const currentNonce = resetNonceRef.current;
 
     {
       syncGameSessionId(null);
       try {
+        if (readyAgentIds.length === 0) setReadyAgentIds(await getReadyAgentIds());
         const session = await apiClient.createGame({
           mode: modeToUse,
           player_side: modeToUse === 'HUMAN_VS_AI' ? humanSideToUse : 'RED',
           red_agent_id:
             modeToUse === 'AI_VS_AI'
-              ? redAgentId
+              ? selection.red ?? redAgentId
               : modeToUse === 'HUMAN_VS_AI' && humanSideToUse === 'BLUE'
               ? agentToUse
               : null,
           blue_agent_id:
             modeToUse === 'AI_VS_AI'
-              ? blueAgentId
+              ? selection.blue ?? blueAgentId
               : modeToUse === 'HUMAN_VS_AI' && humanSideToUse === 'RED'
               ? agentToUse
               : null,
@@ -1297,7 +1305,7 @@ export const App: React.FC = () => {
                         className={`${styles.sidePill} ${humanSide === 'RED' ? styles.sidePillRedActive : ''}`}
                         onClick={() => {
                           if (humanSide !== 'RED') {
-                            handleResetBoard('HUMAN_VS_AI', 'RED');
+                            handleResetBoard('HUMAN_VS_AI', { humanSide: 'RED' });
                           }
                         }}
                         disabled={isAiThinking}
@@ -1312,7 +1320,7 @@ export const App: React.FC = () => {
                         className={`${styles.sidePill} ${humanSide === 'BLUE' ? styles.sidePillBlueActive : ''}`}
                         onClick={() => {
                           if (humanSide !== 'BLUE') {
-                            handleResetBoard('HUMAN_VS_AI', 'BLUE');
+                            handleResetBoard('HUMAN_VS_AI', { humanSide: 'BLUE' });
                           }
                         }}
                         disabled={isAiThinking}
@@ -1345,7 +1353,7 @@ export const App: React.FC = () => {
                         const newAgent = e.target.value;
                         setOpponentAgentId(newAgent);
                         if (moves.length === 0) {
-                          handleResetBoard('HUMAN_VS_AI', humanSide, newAgent);
+                          handleResetBoard('HUMAN_VS_AI', { opponent: newAgent });
                         }
                       }}
                       disabled={isAiThinking}
@@ -1376,7 +1384,7 @@ export const App: React.FC = () => {
                           value={redAgentId}
                           onChange={(e) => {
                             setRedAgentId(e.target.value);
-                            if (moves.length === 0) handleResetBoard('AI_VS_AI');
+                            if (moves.length === 0) handleResetBoard('AI_VS_AI', { red: e.target.value });
                           }}
                           disabled={isAiThinking || isAiVsAiPlaying}
                         >
@@ -1396,7 +1404,7 @@ export const App: React.FC = () => {
                           value={blueAgentId}
                           onChange={(e) => {
                             setBlueAgentId(e.target.value);
-                            if (moves.length === 0) handleResetBoard('AI_VS_AI');
+                            if (moves.length === 0) handleResetBoard('AI_VS_AI', { blue: e.target.value });
                           }}
                           disabled={isAiThinking || isAiVsAiPlaying}
                         >
@@ -1649,15 +1657,27 @@ export const App: React.FC = () => {
                   </span>
                 </div>
 
+                {displayedLastMove?.telemetry?.completed_depth != null && (
+                  <div className={styles.modePanelRow}>
+                    <span>{t.analysis.completedDepth}</span>
+                    <strong>{displayedLastMove.telemetry.completed_depth} / {displayedLastMove.telemetry.depth}</strong>
+                  </div>
+                )}
+
+                {aiDecisionFailed && status === 'IN_PROGRESS' && !isReviewingPast && (
+                  <div className={styles.aiThinkingBanner} role="alert">
+                    <span>{t.game.aiDecisionFailed}</span>
+                    <button type="button" className="btn btn-secondary" onClick={triggerAiStep}>
+                      {t.game.retryAiMove}
+                    </button>
+                  </div>
+                )}
+
                 {/* AI Thinking Indicator Banner */}
                 {isAiThinking && (
                   <div className={styles.aiThinkingBanner}>
                     <span className={styles.aiThinkingSpinner}>⚙️</span>
-                    <span>
-                      {gameMode === 'AI_VS_AI'
-                        ? `${getAgentDisplayName(sideToMove === 'RED' ? redAgentId : blueAgentId)} đang tính toán...`
-                        : `${getAgentDisplayName(opponentAgentId)} đang suy nghĩ...`}
-                    </span>
+                    <span>{getAgentDisplayName(currentAgentId)} · {t.game.aiThinking}</span>
                   </div>
                 )}
 

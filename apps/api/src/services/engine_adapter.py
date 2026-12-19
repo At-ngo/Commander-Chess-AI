@@ -32,6 +32,8 @@ from ..models.game import (
     GameResultDTO,
     ActionRequest,
 )
+from .alpha_beta import alpha_beta_config
+from .texel import TEXEL_WEIGHT_ID, texel_evaluator_config
 
 PIECE_NOTATION_SYMBOL: Dict[PieceType, str] = {
     PieceType.COMMANDER: "⋆",
@@ -1008,20 +1010,23 @@ def select_smart_ai_action(
         return choose_fn(safe_actions)
 
 
+class AgentSelectionError(RuntimeError):
+    """The selected agent could not provide an action for the current state."""
+
+
 def select_agent_action_with_telemetry(
     state: GameState,
     agent_id: Optional[str],
     ai_side: Side,
     time_budget_ms: Optional[int] = 1000,
 ) -> tuple[Optional[LegalAction], dict[str, Any]]:
-    """Lựa chọn nước đi kèm telemetry chi tiết theo cấu hình tác tử:
-    - RULE_BASED_AGENT (Ruleset A): RuleBasedAgent với ưu tiên bảo vệ Tư lệnh, giải chiếu, ăn quân có lời.
-    - HEURISTIC_AGENT: HeuristicAgent với 7 đặc trưng CCHEF H6 tối ưu và đánh giá nước đi ghép CO.
-    - RANDOM_AGENT: RandomAgent chọn ngẫu nhiên đều.
-    - MINIMAX_AGENT: MinimaxAgent với độ sâu 2 và candidate pruning k=20.
-    """
+    """Heuristic, Minimax và Alpha-Beta dùng chung bộ trọng số CCHEF H6 Texel."""
     raw_id = (agent_id or "").strip()
     norm_id = raw_id.upper().replace("-", "_")
+    is_heuristic = "HEURISTIC" in norm_id or norm_id in ("H6", TEXEL_WEIGHT_ID.upper())
+    is_alpha_beta = "ALPHA_BETA" in norm_id or "ALPHABETA" in norm_id
+    is_minimax = "MINIMAX" in norm_id
+    uses_texel = is_heuristic or is_alpha_beta or is_minimax
 
     try:
         from commander_game_engine.game_state import Player as PkgPlayer
@@ -1035,7 +1040,7 @@ def select_agent_action_with_telemetry(
 
         pkg_actions = generate_pkg_actions(pkg_state)
         if not pkg_actions:
-            return select_smart_ai_action(state, ai_side), {}
+            return None, {}
 
         agent: Any = None
         if "RULE" in norm_id or norm_id in ("RULE_BASE_AGENT", "RULE_BASED_AGENT", "RULESET_A"):
@@ -1050,55 +1055,20 @@ def select_agent_action_with_telemetry(
                     "tie_breaking": "random",
                 },
             )
-        elif "HEURISTIC" in norm_id or norm_id in ("HEURISTIC_AGENT", "H6"):
+        elif is_heuristic:
             from agents import HeuristicAgent
             agent = HeuristicAgent(
                 name="HEURISTIC_AGENT",
-                config={
-                    "variant": "H6",
-                    "enable_compound_lookahead": True,
-                    "enable_co_synergy": True,
-                    "weights": {
-                        "M": 0.30,
-                        "K": 0.30,
-                        "Q": 0.10,
-                        "P": 0.10,
-                        "C": 0.05,
-                        "D": 0.05,
-                        "T": 0.10,
-                    },
-                    "tie_breaking": "random",
-                },
+                config={**texel_evaluator_config(), "tie_breaking": "random"},
             )
-        elif "ALPHA_BETA" in norm_id or "ALPHABETA" in norm_id:
+        elif is_alpha_beta:
             from agents import AlphaBetaAgent
-            ab_depth = 3 if ("D3" in norm_id or "DEPTH_3" in norm_id or "DEPTH3" in norm_id) else 2
-            ab_max_nodes = 10000 if ab_depth >= 3 else 5000
+            ab_config = alpha_beta_config(norm_id, time_budget_ms)
             agent = AlphaBetaAgent(
-                name=f"ALPHA-BETA AGENT (depth={ab_depth})",
-                config={
-                    "depth": ab_depth,
-                    "max_nodes": ab_max_nodes,
-                    "candidate_k": 20,
-                    "move_ordering": True,
-                    "time_budget_ms": time_budget_ms if time_budget_ms is not None else 60000,
-                    "evaluator_config": {
-                        "variant": "H6",
-                        "weights": {
-                            "M": 0.30,
-                            "K": 0.30,
-                            "Q": 0.10,
-                            "P": 0.10,
-                            "C": 0.05,
-                            "D": 0.05,
-                            "T": 0.10,
-                        },
-                        "enable_compound_lookahead": True,
-                        "enable_co_synergy": True,
-                    },
-                },
+                name=f"ALPHA-BETA AGENT (depth={ab_config['depth']})",
+                config=ab_config,
             )
-        elif "MINIMAX" in norm_id:
+        elif is_minimax:
             from agents import MinimaxAgent
             agent = MinimaxAgent(
                 name="MINIMAX_AGENT",
@@ -1107,20 +1077,7 @@ def select_agent_action_with_telemetry(
                     "max_nodes": 2000,
                     "candidate_k": 20,
                     "time_limit_ms": time_budget_ms if time_budget_ms is not None else 60000,
-                    "evaluator_config": {
-                        "variant": "H6",
-                        "weights": {
-                            "M": 0.30,
-                            "K": 0.30,
-                            "Q": 0.10,
-                            "P": 0.10,
-                            "C": 0.05,
-                            "D": 0.05,
-                            "T": 0.10,
-                        },
-                        "enable_compound_lookahead": True,
-                        "enable_co_synergy": True,
-                    },
+                    "evaluator_config": texel_evaluator_config(),
                 },
             )
         else:
@@ -1134,6 +1091,13 @@ def select_agent_action_with_telemetry(
         if hasattr(decision, "metadata") and isinstance(decision.metadata, dict):
             telemetry = dict(decision.metadata)
         telemetry["agent_id"] = agent_id or agent.name
+        if is_alpha_beta or is_minimax:
+            telemetry["weight_config_id"] = agent.evaluator_config["weight_config_id"]
+            telemetry["weights"] = dict(agent.evaluator.raw_weights)
+            telemetry["effective_weights"] = dict(agent.evaluator.effective_weights)
+            if agent.config.get("agent_config_id"):
+                telemetry["agent_config_id"] = agent.config["agent_config_id"]
+                telemetry["max_nodes"] = agent.max_nodes
 
         if isinstance(chosen, TurnCommand):
             origin = state.compound_origin or Position(x=0, y=0)
@@ -1190,8 +1154,12 @@ def select_agent_action_with_telemetry(
                 ),
                 telemetry,
             )
-    except Exception:
-        pass
+        if uses_texel:
+            raise TypeError("Unsupported agent action")
+    except Exception as exc:
+        if uses_texel:
+            # Never substitute a different strategy for a failed Texel decision.
+            raise AgentSelectionError(raw_id) from exc
 
     return select_smart_ai_action(state, ai_side), {}
 

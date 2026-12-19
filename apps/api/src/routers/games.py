@@ -18,10 +18,11 @@ from ..models.game import (
     ResignRequest,
     DrawRequest,
 )
+from .agents import REGISTERED_AGENTS
+from ..services.alpha_beta import DEPTH6_AGENT_ID
 from ..services.engine_adapter import (
+    AgentSelectionError,
     default_engine_adapter,
-    select_smart_ai_action,
-    select_agent_action,
     select_agent_action_with_telemetry,
 )
 from ..services.game_session_store import session_store
@@ -29,9 +30,19 @@ from ..services.game_session_store import session_store
 router = APIRouter(prefix="/games", tags=["Games"])
 
 
+def _check_depth6_available(agent_id: str | None) -> None:
+    if (agent_id or "").strip().upper().replace("-", "_") == DEPTH6_AGENT_ID and DEPTH6_AGENT_ID not in REGISTERED_AGENTS:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "AGENT_NOT_FOUND", "message": "Alpha-Beta độ sâu 6 cần tìm kiếm và lượng giá C++."},
+        )
+
+
 @router.post("", response_model=GameState, status_code=status.HTTP_201_CREATED)
 def create_game(request: CreateGameRequest) -> GameState:
     """Khởi tạo một ván cờ mới (Người vs AI, AI vs AI, hoặc Người vs Người)"""
+    _check_depth6_available(request.red_agent_id)
+    _check_depth6_available(request.blue_agent_id)
     game_id = f"game_{uuid.uuid4().hex[:12]}"
     state = default_engine_adapter.create_initial_state(game_id=game_id, mode=request.mode)
     state = state.model_copy(
@@ -158,12 +169,19 @@ def ai_step(game_id: str, request: AiStepRequest) -> ActionResponse:
         else:
             target_agent_id = state.blue_agent_id or "HEURISTIC_AGENT"
 
-    chosen_action, telemetry = select_agent_action_with_telemetry(
-        state,
-        target_agent_id,
-        ai_side,
-        time_budget_ms=request.time_budget_ms,
-    )
+    _check_depth6_available(target_agent_id)
+    try:
+        chosen_action, telemetry = select_agent_action_with_telemetry(
+            state,
+            target_agent_id,
+            ai_side,
+            time_budget_ms=request.time_budget_ms,
+        )
+    except AgentSelectionError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "AGENT_INTERNAL_ERROR", "message": "Tác tử đã chọn không thể tính nước đi."},
+        ) from exc
 
     if not chosen_action:
         raise HTTPException(

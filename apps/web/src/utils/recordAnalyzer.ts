@@ -47,6 +47,7 @@ export interface DecisionTelemetry {
   turnNumber?: number;
   agentName?: string;
   agentConfigId?: string;
+  weightConfigId?: string;
   selectedAction?: string;
   ruleTriggered?: string | null;
   heuristicScore?: number | null;
@@ -54,6 +55,7 @@ export interface DecisionTelemetry {
   decisionTimeMs?: number | null;
   nodesVisited?: number | null;
   depth?: number | null;
+  completedDepth?: number;
   nodesPerSecond?: number | null;
   simulations?: number | null;
   legalActionCount?: number | null;
@@ -541,6 +543,7 @@ function parseJsonMoveItem(item: Record<string, unknown>): ParsedStep | null {
     turnNumber: itemTurnNum,
     agentName: typeof item.agent_name === 'string' ? item.agent_name : undefined,
     agentConfigId: typeof item.agent_config_id === 'string' ? item.agent_config_id : undefined,
+    weightConfigId: typeof item.weight_config_id === 'string' ? item.weight_config_id : undefined,
     selectedAction: selectedActionStr,
     ruleTriggered:
       typeof item.rule_triggered === 'string' ? item.rule_triggered : null,
@@ -555,6 +558,7 @@ function parseJsonMoveItem(item: Record<string, unknown>): ParsedStep | null {
     nodesVisited:
       typeof item.nodes_visited === 'number' ? item.nodes_visited : null,
     depth: typeof item.depth === 'number' ? item.depth : undefined,
+    completedDepth: typeof item.completed_depth === 'number' ? item.completed_depth : undefined,
     nodesPerSecond:
       typeof item.nodes_per_second === 'number'
         ? item.nodes_per_second
@@ -1395,8 +1399,9 @@ export function formatMovesAsAiJsonRecord(
         'AI_AGENT',
       agent_config_id:
         tele.agent_config_id ||
-        (mv.side === 'RED' ? meta?.redConfigId : meta?.blueConfigId) ||
-        undefined,
+        mv.agent_id ||
+        (mv.side === 'RED' ? meta?.redConfigId : meta?.blueConfigId),
+      weight_config_id: tele.weight_config_id,
       selected_action: tele.selected_action || `${act.action_type}:${act.piece_id}`,
       decision_time_ms: tele.decision_time_ms != null ? Number(tele.decision_time_ms) : undefined,
     };
@@ -1407,19 +1412,24 @@ export function formatMovesAsAiJsonRecord(
     if (tele.heuristic_components != null) item.heuristic_components = tele.heuristic_components;
     if (tele.nodes_visited != null) item.nodes_visited = Number(tele.nodes_visited);
     if (tele.depth != null) item.depth = Number(tele.depth);
+    if (tele.completed_depth != null) item.completed_depth = Number(tele.completed_depth);
+    if (tele.max_nodes != null) item.max_nodes = Number(tele.max_nodes);
+    if (tele.budget_exceeded != null) item.budget_exceeded = tele.budget_exceeded;
     if (tele.nodes_per_second != null) item.nodes_per_second = Number(tele.nodes_per_second);
     if (tele.simulations != null) item.simulations = Number(tele.simulations);
 
     return item;
   });
 
+  const red = moves.find((move) => move.side === 'RED');
+  const blue = moves.find((move) => move.side === 'BLUE');
   const recordObj = {
     format: 'AI_JSON_RECORD',
     game_id: meta?.gameId || `game_${Date.now()}`,
-    agent_red: meta?.redAgent || 'RULE-BASE AGENT',
-    agent_blue: meta?.blueAgent || 'HEURISTIC_AGENT',
-    red_config_id: meta?.redConfigId || 'Ruleset_A',
-    blue_config_id: meta?.blueConfigId || 'H6_cchef',
+    agent_red: meta?.redAgent || red?.telemetry?.agent_name || red?.agent_id,
+    agent_blue: meta?.blueAgent || blue?.telemetry?.agent_name || blue?.agent_id,
+    red_config_id: red?.telemetry?.agent_config_id || meta?.redConfigId || red?.agent_id,
+    blue_config_id: blue?.telemetry?.agent_config_id || meta?.blueConfigId || blue?.agent_id,
     winner: meta?.winner || null,
     result_status: meta?.winner ? 'completed' : 'in_progress',
     termination_reason: meta?.reason || 'NORMAL',

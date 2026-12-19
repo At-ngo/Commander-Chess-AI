@@ -84,6 +84,8 @@ export interface Translations {
     backendOffline: string;
     retryConnection: string;
     aiThinking: string;
+    aiDecisionFailed: string;
+    retryAiMove: string;
     aiMoveBtn: string;
     modeHumanVsAi: string;
     modeHumanVsHuman: string;
@@ -104,6 +106,7 @@ export interface Translations {
     agentMinimax: string;
     agentAlphaBeta: string;
     agentAlphaBetaD3: string;
+    agentAlphaBetaD6: string;
     btnStartMatch: string;
     btnPauseMatch: string;
     btnResumeMatch: string;
@@ -153,6 +156,7 @@ export interface Translations {
     decisionTime: string;
     nodesVisited: string;
     searchDepth: string;
+    completedDepth: string;
     nodesPerSecond: string;
     simulations: string;
     selectedActionRaw: string;
@@ -286,6 +290,8 @@ export const translations: Record<Language, Translations> = {
       backendOffline: 'Mất kết nối API',
       retryConnection: 'Kết nối lại',
       aiThinking: '🤖 AI đang suy nghĩ...',
+      aiDecisionFailed: 'AI chưa tính được nước đi. Bàn cờ vẫn giữ nguyên.',
+      retryAiMove: 'Thử lại',
       aiMoveBtn: '🤖 AI đi hộ',
       modeHumanVsAi: 'Người vs AI',
       modeHumanVsHuman: 'Hai người chơi',
@@ -301,11 +307,12 @@ export const translations: Record<Language, Translations> = {
       redAgentLabel: 'Tác tử phe Đỏ:',
       blueAgentLabel: 'Tác tử phe Xanh:',
       agentRuleBased: 'RULE-BASE AGENT',
-      agentHeuristic: 'HEURISTIC_AGENT',
+      agentHeuristic: 'Heuristic · H6 Texel',
       agentRandom: 'RANDOM AGENT',
-      agentMinimax: 'MINIMAX AGENT (depth=2)',
-      agentAlphaBeta: 'ALPHA-BETA AGENT (depth=2, move ordering)',
-      agentAlphaBetaD3: 'ALPHA-BETA AGENT (depth=3, move ordering)',
+      agentMinimax: 'Minimax d=2 · H6 Texel',
+      agentAlphaBeta: 'Alpha-Beta d=2 · H6 Texel',
+      agentAlphaBetaD3: 'Alpha-Beta d=3 · H6 Texel',
+      agentAlphaBetaD6: 'Alpha-Beta d=6 · H6 Texel',
       btnStartMatch: '▶ Bắt đầu trận',
       btnPauseMatch: '⏸ Tạm dừng',
       btnResumeMatch: '▶ Tiếp tục',
@@ -355,6 +362,7 @@ export const translations: Record<Language, Translations> = {
       decisionTime: 'Thời gian nghĩ',
       nodesVisited: 'Số nút duyệt',
       searchDepth: 'Độ sâu tìm kiếm',
+      completedDepth: 'Độ sâu đạt được',
       nodesPerSecond: 'Tốc độ duyệt',
       simulations: 'Số mô phỏng',
       selectedActionRaw: 'Hành động gốc',
@@ -375,7 +383,7 @@ export const translations: Record<Language, Translations> = {
     },
     stats: {
       title: 'Báo Cáo Thống Kê & Thực Nghiệm AI',
-      subtitle: 'Tổng hợp định lượng kết quả đối đầu giải đấu, ma trận điểm số, kiểm định thống kê và trực quan hóa cây tìm kiếm qua 4 bài thực nghiệm chuẩn.',
+      subtitle: 'Các báo cáo dưới đây giữ nguyên cấu hình tại thời điểm thực nghiệm. Trên bàn cờ hiện tại, Heuristic, Minimax và Alpha-Beta dùng trọng số H6 Texel.',
       filterAll: 'Tất cả thực nghiệm',
       filterExp07: 'Bài 07: Random Baseline',
       filterExp08: 'Bài 08: Rule-Based Agent',
@@ -498,6 +506,8 @@ export const translations: Record<Language, Translations> = {
       backendOffline: 'API disconnected',
       retryConnection: 'Reconnect',
       aiThinking: '🤖 AI is thinking...',
+      aiDecisionFailed: 'The AI could not choose a move. The board is unchanged.',
+      retryAiMove: 'Retry',
       aiMoveBtn: '🤖 AI Move',
       modeHumanVsAi: 'Human vs AI',
       modeHumanVsHuman: 'Two Players',
@@ -513,11 +523,12 @@ export const translations: Record<Language, Translations> = {
       redAgentLabel: 'Red Force Agent:',
       blueAgentLabel: 'Blue Force Agent:',
       agentRuleBased: 'RULE-BASE AGENT',
-      agentHeuristic: 'HEURISTIC_AGENT',
+      agentHeuristic: 'Heuristic · H6 Texel',
       agentRandom: 'RANDOM AGENT',
-      agentMinimax: 'MINIMAX AGENT (depth=2)',
-      agentAlphaBeta: 'ALPHA-BETA AGENT (depth=2, move ordering)',
-      agentAlphaBetaD3: 'ALPHA-BETA AGENT (depth=3, move ordering)',
+      agentMinimax: 'Minimax d=2 · H6 Texel',
+      agentAlphaBeta: 'Alpha-Beta d=2 · H6 Texel',
+      agentAlphaBetaD3: 'Alpha-Beta d=3 · H6 Texel',
+      agentAlphaBetaD6: 'Alpha-Beta d=6 · H6 Texel',
       btnStartMatch: '▶ Start Match',
       btnPauseMatch: '⏸ Pause',
       btnResumeMatch: '▶ Resume',
@@ -567,6 +578,7 @@ export const translations: Record<Language, Translations> = {
       decisionTime: 'Decision Time',
       nodesVisited: 'Nodes Visited',
       searchDepth: 'Search Depth',
+      completedDepth: 'Completed depth',
       nodesPerSecond: 'Search Speed',
       simulations: 'Simulations',
       selectedActionRaw: 'Raw Action',
@@ -587,7 +599,7 @@ export const translations: Record<Language, Translations> = {
     },
     stats: {
       title: 'AI Research & Tournament Statistics',
-      subtitle: 'Quantitative benchmark results, score matrices, statistical tests, and search tree visualizer across 4 standardized research experiments.',
+      subtitle: 'These reports retain the original experiment settings. Live games now use H6 Texel weights for Heuristic, Minimax and Alpha-Beta.',
       filterAll: 'All Experiments',
       filterExp07: 'Exp 07: Random Baseline',
       filterExp08: 'Exp 08: Rule-Based Agent',

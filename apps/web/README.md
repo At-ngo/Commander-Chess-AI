@@ -21,6 +21,14 @@ Xây dựng giao diện web cho phép chơi Cờ Tư Lệnh, xem lại ván đ�
 - Rules: bàn kiểm thử tương tác và cẩm nang luật chơi.
 - Research: chỉ bổ sung khi có nhu cầu quản lý thực nghiệm trên web.
 
+## Chọn AI dùng trọng số Texel
+
+Trong **Bàn cờ** và **AI vs AI**, các lựa chọn Heuristic, Minimax độ sâu 2 và Alpha-Beta độ sâu 2, 3 hoặc 6 đều dùng H6 Texel. API tính nước đi. Nếu tác tử gặp lỗi, ván dừng ở trạng thái hiện tại để người chơi thử lại.
+
+Khi [API hỗ trợ tìm kiếm C++](../api/README.md#alpha-beta-độ-sâu-6), chọn **Alpha-Beta d=6 · H6 Texel** hoặc mở web với tham số `?opponent=ALPHA_BETA_D6_AGENT` để cầm Đỏ và đi trước. Bàn cờ hiển thị độ sâu đạt được sau nước đi của AI. Mức 6 là mục tiêu. Tác tử có thể dừng sớm khi đạt 200.000 nút hoặc hết thời gian được cấp.
+
+Biên bản JSON ghi `weight_config_id` theo từng quyết định của AI khi API cung cấp trường này. Các báo cáo thực nghiệm và biên bản mẫu cũ giữ nguyên cấu hình ban đầu.
+
 ## Bàn kiểm thử luật
 
 Khởi chạy API và web, rồi mở **Luật chơi**. Chọn quân trong thế chuẩn hoặc chọn một thế theo loại quân. Bấm ký hiệu trên bàn hoặc chọn hành động bằng bàn phím. Với thế có sẵn, **Thử nước** so sánh kết quả thực của engine với kỳ vọng của ca. **Đặt lại thế** khôi phục thế ban đầu, kể cả phe đến lượt và quân đang được cõng.

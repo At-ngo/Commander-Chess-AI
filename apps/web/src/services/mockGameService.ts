@@ -2183,6 +2183,8 @@ export function selectSmartAiAction(
   agentId?: string | null
 ): LegalAction | null {
   const normAgent = (agentId || 'RULE_BASED_AGENT').toUpperCase().replace(/-/g, '_');
+  // Texel decisions require the real evaluator on the server.
+  if (!normAgent.includes('RULE') && !normAgent.includes('RANDOM')) return null;
   const enemySide = side === 'RED' ? 'BLUE' : 'RED';
   const allAliveSide = pieces.filter((p) => p.side === side && p.is_alive);
   let candidatePoolPieces = allAliveSide;
@@ -2335,55 +2337,6 @@ export function selectSmartAiAction(
     return safeActions[Math.floor(Math.random() * safeActions.length)];
   }
 
-  // 2. HEURISTIC AGENT / MINIMAX / ALPHA_BETA: Multi-feature tactical scoring
-  if (normAgent.includes('HEURISTIC') || normAgent.includes('MINIMAX') || normAgent.includes('ALPHA_BETA')) {
-    let bestAction = safeActions[0];
-    let maxEval = -Infinity;
-
-    for (const act of safeActions) {
-      const sim = simulateAction(act, pieces);
-      let evalScore = 0;
-
-      // Feature M (Material delta - weight 0.30)
-      let matDelta = 0;
-      for (const p of sim) {
-        if (!p.is_alive) continue;
-        const v = (PIECE_SCORES[p.type] || 10) + (p.is_hero ? 10 : 0);
-        matDelta += p.side === side ? v : -v;
-      }
-      evalScore += (matDelta / 450.0) * 0.30;
-
-      // Feature K (King Safety - weight 0.30)
-      const ownCmd = sim.find((p) => p.is_alive && p.side === side && p.type === 'COMMANDER');
-      const enemyCmd = sim.find((p) => p.is_alive && p.side === enemySide && p.type === 'COMMANDER');
-      if (!enemyCmd) evalScore += 5.0; // Win!
-      if (ownCmd && isCommanderInCheck(sim, side)) evalScore -= 1.0;
-      if (enemyCmd && isCommanderInCheck(sim, enemySide)) evalScore += 0.3;
-
-      // Feature P (Position & Fords - weight 0.10)
-      const isFord = (act.to_pos.x === 5 || act.to_pos.x === 7) && (act.to_pos.y === 5 || act.to_pos.y === 6);
-      if (isFord) evalScore += 0.15;
-      const isCenter = act.to_pos.x >= 3 && act.to_pos.x <= 7 && act.to_pos.y >= 4 && act.to_pos.y <= 7;
-      if (isCenter) evalScore += 0.08;
-
-      // Feature D (Deployment - weight 0.05)
-      const dy = side === 'RED' ? act.to_pos.y - act.from_pos.y : act.from_pos.y - act.to_pos.y;
-      if (dy > 0) evalScore += 0.05 * dy;
-
-      // Feature T (Tactical Risk - weight 0.10)
-      const actorAfter = sim.find((p) => p.piece_id === act.piece_id);
-      if (actorAfter && isSquareAttackedByEnemy(sim, actorAfter.position.x, actorAfter.position.y, enemySide)) {
-        evalScore -= (PIECE_SCORES[actorAfter.type] / 100.0) * 0.10;
-      }
-
-      if (evalScore > maxEval) {
-        maxEval = evalScore;
-        bestAction = act;
-      }
-    }
-    return bestAction;
-  }
-
-  // 3. RANDOM AGENT (Uniform selection)
+  // RANDOM AGENT (Uniform selection)
   return safeActions[Math.floor(Math.random() * safeActions.length)];
 }

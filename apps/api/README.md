@@ -32,6 +32,27 @@ Cung cấp API cho giao diện web, quản lý phiên chơi, gọi AI, lưu dữ
 - Tách xử lý giải đấu dài khỏi luồng request thông thường khi cần.
 - Không ghi secrets vào log.
 
+## Trọng số dùng khi chơi
+
+Heuristic, Minimax độ sâu 2 và Alpha-Beta độ sâu 2, 3 hoặc 6 dùng chung bộ trọng số `H6_texel` của DEC-029. `H6` là tên biến thể CCHEF trong engine. Mã `weight_config_id` phân biệt bộ trọng số Texel với các lần chạy trước.
+
+API dùng [bản cấu hình cố định](src/services/texel.py) để phục vụ ván đấu độc lập với môi trường nghiên cứu. Khi đổi bộ trọng số đã duyệt, cập nhật bản này theo `selected_evaluator.evaluator` trong [cấu hình thực nghiệm](../../research/experiments/common/experiment_config.yaml). Chạy `python -m pytest apps/api/tests/test_agents.py` từ thư mục gốc để đối chiếu toàn bộ cấu hình và kiểm tra trọng số thực tế trong `event.details.telemetry` của từng tác tử.
+
+### Alpha-Beta độ sâu 6
+
+`ALPHA_BETA_D6_AGENT` dùng [cấu hình tìm kiếm](src/services/alpha_beta.py) `lmr_compound2_depth6` của EXP-11. Tác tử tìm sâu dần đến 6 với trần 200.000 nút, không giới hạn danh sách ứng viên ở gốc. `completed_depth` ghi độ sâu đã hoàn tất, có thể thấp hơn `depth` khi đạt giới hạn nút, thời gian hoặc tìm được nước kết thúc ván.
+
+Để bật lựa chọn này, cài [engine C++](../../packages/commander_game_engine/README.md) có hỗ trợ `supports_profiled_search`, rồi khởi động API từ thư mục gốc bằng PowerShell.
+
+```powershell
+$env:COMMANDER_CHESS_ENGINE = "cpp"
+$env:COMMANDER_CHESS_SEARCH = "cpp"
+$env:COMMANDER_CHESS_EVALUATOR = "cpp"
+.\.venv\Scripts\python.exe -m uvicorn apps.api.src.main:app --host 127.0.0.1 --port 8000
+```
+
+Nếu thiếu hỗ trợ này, danh mục không liệt kê d=6 và API trả `AGENT_NOT_FOUND` khi yêu cầu d=6.
+
 ## Kiểm thử
 
 - Kiểm thử dữ liệu đầu vào.

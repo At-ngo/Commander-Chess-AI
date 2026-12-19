@@ -665,6 +665,9 @@ export const GameAnalysisRecord: React.FC<GameAnalysisRecordProps> = ({
                         {currentFrame.telemetry.agentConfigId
                           ? ` (${currentFrame.telemetry.agentConfigId})`
                           : ''}
+                        {currentFrame.telemetry.weightConfigId &&
+                          currentFrame.telemetry.weightConfigId !== currentFrame.telemetry.agentConfigId &&
+                          ` · ${currentFrame.telemetry.weightConfigId}`}
                       </strong>
                     </div>
                   )}
@@ -700,6 +703,12 @@ export const GameAnalysisRecord: React.FC<GameAnalysisRecordProps> = ({
                     <div className={styles.teleRow}>
                       <span>{t.analysis.searchDepth}</span>
                       <strong>{currentFrame.telemetry.depth}</strong>
+                    </div>
+                  )}
+                  {currentFrame.telemetry.completedDepth != null && (
+                    <div className={styles.teleRow}>
+                      <span>{t.analysis.completedDepth}</span>
+                      <strong>{currentFrame.telemetry.completedDepth}</strong>
                     </div>
                   )}
                   {currentFrame.telemetry.nodesPerSecond != null && (

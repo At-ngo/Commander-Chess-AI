@@ -8,15 +8,13 @@ from fastapi import APIRouter, HTTPException
 
 from ..models.agent import AgentDTO, AgentListResponse, AgentDetailResponse
 from ..models.enums import Side
+from ..services.alpha_beta import DEPTH6_AGENT_ID, DEPTH6_MAX_NODES, depth6_available
+from ..services.texel import TEXEL_WEIGHT_ID
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 
-# Authoritative agent registry
-# Integrates student implementations in packages/agents:
-# - RULE_BASED_AGENT: Ruleset_A (Check safety priority & high-value captures)
-# - HEURISTIC_AGENT: CCHEF H6 best tuned variant (7 tactical features + CO lookahead)
-# - RANDOM_AGENT: Uniform random baseline
-# - MINIMAX_AGENT: Minimax depth 2 with candidate pruning k=20
+TEXEL_SCHEMA = {"weight_config_id": {"type": "string", "default": TEXEL_WEIGHT_ID}}
+
 REGISTERED_AGENTS: Dict[str, AgentDTO] = {
     "RULE_BASED_AGENT": AgentDTO(
         agent_id="RULE_BASED_AGENT",
@@ -32,11 +30,11 @@ REGISTERED_AGENTS: Dict[str, AgentDTO] = {
         agent_id="HEURISTIC_AGENT",
         name="HEURISTIC_AGENT",
         algorithm="HEURISTIC_CCHEF",
-        version="1.0.0",
-        description="Hàm lượng giá CCHEF H6 tối ưu 7 đặc trưng chiến thuật quân sự và chuỗi hành động cõng quân phối hợp (CO).",
+        version="2.0.0",
+        description="CCHEF H6 dùng trọng số Texel cho 7 đặc trưng và xét các hành động phối hợp.",
         status="READY",
         supported_sides=[Side.RED, Side.BLUE],
-        config_schema={"variant": {"type": "string", "default": "H6"}},
+        config_schema={**TEXEL_SCHEMA, "variant": {"type": "string", "default": "H6"}},
     ),
     "RANDOM_AGENT": AgentDTO(
         agent_id="RANDOM_AGENT",
@@ -53,20 +51,21 @@ REGISTERED_AGENTS: Dict[str, AgentDTO] = {
         name="MINIMAX AGENT",
         algorithm="MINIMAX",
         version="1.0.0",
-        description="Tìm kiếm đối kháng Minimax (depth=2, candidate pruning k=20) kết hợp hàm đánh giá H6.",
+        description="Minimax độ sâu 2 xét tối đa 20 ứng viên và đánh giá nút lá bằng CCHEF H6 Texel.",
         status="READY",
         supported_sides=[Side.RED, Side.BLUE],
-        config_schema={"depth": {"type": "integer", "default": 2}},
+        config_schema={**TEXEL_SCHEMA, "depth": {"type": "integer", "default": 2}},
     ),
     "ALPHA_BETA_AGENT": AgentDTO(
         agent_id="ALPHA_BETA_AGENT",
         name="ALPHA-BETA AGENT (depth=2)",
         algorithm="ALPHA_BETA",
         version="1.0.0",
-        description="Tìm kiếm đối kháng Alpha-Beta Pruning (depth=2, move ordering) kết hợp hàm đánh giá H6 tối ưu.",
+        description="Alpha-Beta độ sâu 2 sắp xếp nước đi và đánh giá nút lá bằng CCHEF H6 Texel.",
         status="READY",
         supported_sides=[Side.RED, Side.BLUE],
         config_schema={
+            **TEXEL_SCHEMA,
             "depth": {"type": "integer", "default": 2},
             "max_nodes": {"type": "integer", "default": 5000},
             "move_ordering": {"type": "boolean", "default": True},
@@ -77,10 +76,11 @@ REGISTERED_AGENTS: Dict[str, AgentDTO] = {
         name="ALPHA-BETA AGENT (depth=3)",
         algorithm="ALPHA_BETA",
         version="1.0.0",
-        description="Tìm kiếm đối kháng Alpha-Beta Pruning (depth=3, move ordering) tìm kiếm sâu hơn kết hợp hàm đánh giá H6 tối ưu.",
+        description="Alpha-Beta độ sâu 3 sắp xếp nước đi và đánh giá nút lá bằng CCHEF H6 Texel.",
         status="READY",
         supported_sides=[Side.RED, Side.BLUE],
         config_schema={
+            **TEXEL_SCHEMA,
             "depth": {"type": "integer", "default": 3},
             "max_nodes": {"type": "integer", "default": 10000},
             "move_ordering": {"type": "boolean", "default": True},
@@ -97,52 +97,41 @@ REGISTERED_AGENTS: Dict[str, AgentDTO] = {
         supported_sides=[Side.RED, Side.BLUE],
         config_schema={"seed": {"type": "integer", "default": 42}},
     ),
-    "heuristic_agent": AgentDTO(
-        agent_id="heuristic_agent",
-        name="HEURISTIC_AGENT",
-        algorithm="HEURISTIC_CCHEF",
-        version="1.0.0",
-        description="Hàm lượng giá CCHEF H6 tối ưu 7 đặc trưng chiến thuật quân sự và chuỗi hành động cõng quân phối hợp (CO).",
-        status="READY",
-        supported_sides=[Side.RED, Side.BLUE],
-        config_schema={"variant": {"type": "string", "default": "H6"}},
-    ),
-    "minimax_agent": AgentDTO(
-        agent_id="minimax_agent",
-        name="Minimax Alpha-Beta Agent",
-        algorithm="ALPHA_BETA",
-        version="1.0.0",
-        description="Duyệt cây trò chơi với tỉa cành Alpha-Beta và hàm đánh giá thế trận.",
-        status="READY",
-        supported_sides=[Side.RED, Side.BLUE],
-        config_schema={"max_depth": {"type": "integer", "default": 2}},
-    ),
-    "alphabeta_agent": AgentDTO(
-        agent_id="alphabeta_agent",
-        name="Alpha-Beta Pruning Agent",
-        algorithm="ALPHA_BETA",
-        version="1.0.0",
-        description="Tìm kiếm đối kháng Alpha-Beta Pruning (depth=2, move ordering) kết hợp hàm đánh giá H6 tối ưu.",
-        status="READY",
-        supported_sides=[Side.RED, Side.BLUE],
-        config_schema={"depth": {"type": "integer", "default": 2}},
-    ),
 }
+
+if depth6_available():
+    REGISTERED_AGENTS[DEPTH6_AGENT_ID] = AgentDTO(
+        agent_id=DEPTH6_AGENT_ID,
+        name="ALPHA-BETA AGENT (depth=6)",
+        algorithm="ALPHA_BETA",
+        version="1.0.0",
+        description="Alpha-Beta H6 Texel tìm sâu dần đến 6, dùng PVS, LMR và giới hạn 200.000 nút.",
+        config_schema={
+            **TEXEL_SCHEMA,
+            "depth": {"type": "integer", "default": 6},
+            "max_nodes": {"type": "integer", "default": DEPTH6_MAX_NODES},
+            "move_ordering": {"type": "boolean", "default": True},
+        },
+    )
+
+REGISTERED_AGENTS["heuristic_agent"] = REGISTERED_AGENTS["HEURISTIC_AGENT"].model_copy(
+    update={"agent_id": "heuristic_agent"}
+)
+REGISTERED_AGENTS["minimax_agent"] = REGISTERED_AGENTS["MINIMAX_AGENT"].model_copy(
+    update={
+        "agent_id": "minimax_agent",
+        "config_schema": {**TEXEL_SCHEMA, "max_depth": {"type": "integer", "default": 2}},
+    }
+)
+REGISTERED_AGENTS["alphabeta_agent"] = REGISTERED_AGENTS["ALPHA_BETA_AGENT"].model_copy(
+    update={"agent_id": "alphabeta_agent", "name": "Alpha-Beta Pruning Agent"}
+)
 
 
 @router.get("", response_model=AgentListResponse)
 def list_agents() -> AgentListResponse:
     """Liệt kê danh sách tất cả các tác tử AI được đăng ký trong hệ thống"""
-    # Return unique agents preferring canonical uppercase IDs
-    canonical_keys = ["RULE_BASED_AGENT", "HEURISTIC_AGENT", "RANDOM_AGENT", "MINIMAX_AGENT", "ALPHA_BETA_AGENT", "random_agent"]
-    seen = set()
-    result = []
-    for k in list(REGISTERED_AGENTS.keys()):
-        dto = REGISTERED_AGENTS[k]
-        if dto.agent_id not in seen:
-            seen.add(dto.agent_id)
-            result.append(dto)
-    return AgentListResponse(agents=result)
+    return AgentListResponse(agents=list(REGISTERED_AGENTS.values()))
 
 
 @router.get("/{agent_id}", response_model=AgentDetailResponse)
